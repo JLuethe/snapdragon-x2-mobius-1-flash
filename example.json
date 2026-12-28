@@ -1,0 +1,7 @@
+{
+  "state": "The vendor released a fix for Acme Reader on Linux. Windows is unaffected.",
+  "questions": {
+    "fix": {"type": "noul", "instructions": "Is a fix available?"},
+    "platform": {"type": "choice", "instructions": "Which platform is affected?", "criteria": {"linux": "Linux", "windows": "Windows"}}
+  }
+}
