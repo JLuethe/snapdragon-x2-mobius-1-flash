@@ -80,11 +80,9 @@ class Device:
         if status and not kind:
             raise RuntimeError(f"worker exited {status}")
 
-    def product(self, name, spec, width, inputs, output, weights):
+    def send_matrix(self, name, spec, width, weights):
         rows, cols, fmt = spec
         dtype, block, size = BLOCKS[fmt]
-        if len(inputs) != width * cols * 4 or len(output) != width * rows * 4:
-            raise ValueError("wrong activation size")
         new = name not in self.ids
         index = self.ids.setdefault(name, len(self.ids))
         self.sock.sendall(struct.pack("=5i", index, width, cols, rows, dtype))
@@ -94,6 +92,32 @@ class Device:
             if len(data) != rows * cols // block * size:
                 raise ValueError("wrong projection size")
             self.sock.sendall(data)
+        return index
+
+    def product(self, name, spec, width, inputs, output, weights):
+        rows, cols, _ = spec
+        if len(inputs) != width * cols * 4 or len(output) != width * rows * 4:
+            raise ValueError("wrong activation size")
+        self.send_matrix(name, spec, width, weights)
+        self.exchange(name, inputs, output)
+        self.calls += 1
+
+    def mlp(self, parts, width, inputs, output):
+        if len(inputs) != width * 4096 * 4 or len(inputs) != len(output):
+            raise ValueError("wrong MLP size")
+        ids = []
+        for p in parts:
+            if p.name not in self.ids:
+                self.send_matrix(p.name, p.spec, 0, p.weights)
+            ids.append(self.ids[p.name])
+        if ids != list(range(ids[0], ids[0] + 3)):
+            raise ValueError("expected contiguous gate, up, down matrices")
+        gate = parts[0]
+        self.send_matrix(gate.name, gate.spec, -width, gate.weights)
+        self.exchange(gate.name, inputs, output)
+        self.calls += 3
+
+    def exchange(self, name, inputs, output):
         self.sock.sendall(inputs)
         view = memoryview(output)
         while view:
@@ -101,4 +125,3 @@ class Device:
             if not n:
                 raise RuntimeError(f"{name} worker stopped ({self.proc.poll()})")
             view = view[n:]
-        self.calls += 1

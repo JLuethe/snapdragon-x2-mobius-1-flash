@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run from anywhere, preserving the caller's input path.
+set -euo pipefail
+root=$(dirname "$(realpath "$0")")
+backend=${MOBIUS_BACKEND:-htp}
+pack=${MOBIUS_PACK:-q4k}
+if [[ ${1:-} == --help ]]; then
+    echo "Usage: mobius [request.json|-] [--stream] [--repeat N] [--device-mlp]"
+    echo "MOBIUS_BACKEND=htp|vk  MOBIUS_PACK=q4k|mixed|q8  MOBIUS_CORES=0-3"
+    exit
+fi
+if [[ ! -x "$root/.venv/bin/python" || ! -x "$root/local/worker" ]]; then
+    echo 'Prepare the runtime with SETUP.md and ./build.sh first.' >&2
+    exit 1
+fi
+if [[ $backend != htp && $backend != vk ]]; then
+    echo 'Choose htp or vk.' >&2
+    exit 2
+fi
+input=-
+if [[ $# -gt 0 && $1 != --* ]]; then
+    if [[ $1 != - ]]; then input=$(realpath "$1"); fi
+    shift
+fi
+cd "$root"
+export HF_HUB_OFFLINE=1
+exec taskset -c "${MOBIUS_CORES:-0-3}" .venv/bin/python run.py "$backend" "$input" --pack "$pack" "$@"

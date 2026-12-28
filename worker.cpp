@@ -33,8 +33,11 @@ int main(int argc, char **argv) {
         auto n = recv(fd, hdr, sizeof hdr, MSG_WAITALL);
         if (n == 0) break;
         if (n != sizeof hdr) return 4;
-        int i = hdr[0], width = hdr[1];
-        if (i < 0 || i >= 256 || i > (int)weights.size() || width < 1 || width > 512) return 5;
+        // Zero width loads one matrix. Negative width selects a complete MLP.
+        bool mlp = hdr[1] < 0;
+        if (hdr[1] < -512 || hdr[1] > 512) return 5;
+        int i = hdr[0], width = std::abs(hdr[1]);
+        if (i < 0 || i >= 256 || i > (int)weights.size()) return 5;
         int d = hdr[2], rows = hdr[3];
         auto type = (ggml_type)hdr[4];
         if ((d != 4096 && d != 12288) ||
@@ -72,17 +75,33 @@ int main(int argc, char **argv) {
             weights.push_back(w);
         }
         if (weights[i]->ne[0] != d || weights[i]->ne[1] != rows || weights[i]->type != type) return 16;
+        if (!width) continue;
         auto ctx = ggml_init({4u << 20, nullptr, true});
         auto x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, d, width);
-        auto y = ggml_mul_mat(ctx, weights[i], x);
-        if (!strcmp(argv[3], "Vulkan0") && !ggml_prec_set_acc(y, GGML_PREC_F32)) return 19;
-        ggml_format_name(y,"mobius.mm.%d",i);
+        std::vector<ggml_tensor *> tensors{x};
+        auto project = [&](int id, ggml_tensor *input) {
+            auto out = ggml_mul_mat(ctx, weights[id], input);
+            if (!strcmp(argv[3], "Vulkan0") && !ggml_prec_set_acc(out, GGML_PREC_F32)) std::exit(19);
+            ggml_format_name(out, "mobius.mm.%d", id);
+            tensors.push_back(out);
+            return out;
+        };
+        auto y = project(i, x);
+        if (mlp) {
+            if (i+2 >= (int)weights.size() || d != 4096 || rows != 12288 ||
+                weights[i+1]->ne[0] != d || weights[i+1]->ne[1] != rows ||
+                weights[i+2]->ne[0] != rows || weights[i+2]->ne[1] != d) return 20;
+            auto up = project(i+1, x);
+            auto act = ggml_swiglu_split(ctx, y, up);
+            tensors.push_back(act);
+            y = project(i+2, act);
+            rows = d;
+        }
         auto gf = ggml_new_graph(ctx);
         ggml_build_forward_expand(gf, y);
-        // The previous graph is synchronous and its result has already been copied.
-        size_t bytes_needed = ggml_backend_buft_get_alloc_size(buft, x)
-                            + ggml_backend_buft_get_alloc_size(buft, y)
-                            + 2 * ggml_backend_buft_get_alignment(buft);
+        size_t bytes_needed = 0;
+        for (auto t : tensors)
+            bytes_needed += ggml_backend_buft_get_alloc_size(buft, t) + ggml_backend_buft_get_alignment(buft);
         if (bytes_needed > scratch_size) {
             if (scratch) ggml_backend_buffer_free(scratch);
             scratch_size = std::max(size_t(40) << 20, bytes_needed);
@@ -90,9 +109,10 @@ int main(int argc, char **argv) {
             if (!scratch) return 8;
         }
         auto tmp = ggml_tallocr_new(scratch);
-        if (ggml_tallocr_alloc(&tmp, x) != GGML_STATUS_SUCCESS ||
-            ggml_tallocr_alloc(&tmp, y) != GGML_STATUS_SUCCESS ||
-            !ggml_backend_supports_op(dev,y)) return 8;
+        for (auto t : tensors) {
+            if (ggml_tallocr_alloc(&tmp, t) != GGML_STATUS_SUCCESS ||
+                (t != x && !ggml_backend_supports_op(dev, t))) return 8;
+        }
         values.resize(std::max(d,rows)*width);
         auto bytes = (ssize_t)ggml_nbytes(x);
         if (recv(fd, values.data(), bytes, MSG_WAITALL) != bytes) return 9;
@@ -106,7 +126,7 @@ int main(int argc, char **argv) {
             if (wrote <= 0) return 12;
             sent += wrote;
         }
-        ++calls;
+        calls += mlp ? 3 : 1;
 
         ggml_free(ctx);
     }

@@ -47,7 +47,30 @@ class Projection:
         return result.to(x.dtype)
 
 
-def packed(folder, api, device, file):
+class DeviceMLP:
+    """One device graph for gate, up, SwiGLU and down, with no host intermediate."""
+
+    def __init__(self, mlp):
+        self.parts = [mlp.gate_proj.product, mlp.up_proj.product, mlp.down_proj.product]
+
+    def __call__(self, x, adapter=None):
+        if adapter is not None:
+            raise ValueError("MLP adapters unsupported")
+        result = torch.empty_like(
+            x, dtype=torch.float32, memory_format=torch.contiguous_format
+        )
+        for part, dest in zip(x.split(512), result.split(512)):
+            src = part.float().contiguous()
+            self.parts[0].device.mlp(
+                self.parts,
+                len(src),
+                memoryview(src.numpy()).cast("B"),
+                memoryview(dest.numpy()).cast("B"),
+            )
+        return result.to(x.dtype)
+
+
+def packed(folder, api, device, file, device_mlp):
     info = json.loads((folder / "x2.json").read_text())
     matrices = info["matrices"]
     if (
@@ -77,6 +100,9 @@ def packed(folder, api, device, file):
         end += length
         del layer.weight
         layer.product = Projection(device, file, name, entry)
+    if device_mlp:
+        for layer in network.layers:
+            layer.mlp.forward = DeviceMLP(layer.mlp)
     if file.seek(0, 2) != end:
         raise ValueError("Truncated or oversized projection pack")
     network.load_state_dict(load_file(folder / "host.safetensors"), assign=True)
@@ -99,7 +125,14 @@ def main():
         action="store_true",
         help="Keep weights resident and accept one JSON request per line",
     )
+    parser.add_argument(
+        "--device-mlp",
+        action="store_true",
+        help="Run each whole feed-forward sublayer as one device graph",
+    )
     args = parser.parse_args()
+    if args.device_mlp and args.backend == "reference":
+        parser.error("choose an accelerator for device MLP")
     if args.repeat < 1:
         parser.error("repeat must be positive")
     from local.bf16 import modeling_mobius as api
@@ -125,7 +158,7 @@ def main():
             folder = Path("local") / args.pack
             file = stack.enter_context((folder / "projections.bin").open("rb"))
             device = stack.enter_context(Device(args.backend))
-            model = packed(folder, api, device, file)
+            model = packed(folder, api, device, file, args.device_mlp)
         print(
             f"Initialization {time.monotonic() - start:.3f}s, device weights upload on first use",
             file=sys.stderr,
@@ -144,6 +177,7 @@ def main():
                     json.dumps(
                         {
                             "backend": args.backend,
+                            "device_mlp": args.device_mlp,
                             "pack": args.pack if device else "bf16",
                             "repeat": i,
                             "case": j,

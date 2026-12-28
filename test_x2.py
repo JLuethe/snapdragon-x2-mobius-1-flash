@@ -15,6 +15,33 @@ class Validation(unittest.TestCase):
         for case, answers in zip(cases, EXPECTED, strict=True):
             self.assertEqual(set(case["questions"]), set(answers))
 
+    def test_batch_results(self):
+        row = json.loads(Path("results/batch.jsonl").read_text())
+        labels = {key: values(a)[0] for key, a in row["result"]["answers"].items()}
+        self.assertEqual(
+            labels,
+            {
+                "monday": False,
+                "friday": True,
+                "saturday": False,
+                "child": True,
+                "parking": False,
+                "cash": False,
+                "wheelchair": True,
+                "fee": "twelve",
+            },
+        )
+        self.assertEqual(row["calls"], 550)
+
+    def test_restored_q8(self):
+        reference = json.loads(
+            Path("results/htp-q8.jsonl").read_text().splitlines()[0]
+        )["result"]
+        rows = Path("results/restored.jsonl").read_text().splitlines()
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(json.loads(row)["result"], reference)
+
     def test_bad_probability(self):
         for p in (float("nan"), float("inf"), 1.01, -0.01):
             with self.assertRaises(ValueError):

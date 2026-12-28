@@ -6,7 +6,14 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 
 ## First decision
 
-On a prepared machine with the Q8 pack, run the example twice in one session.
+On a [prepared machine](SETUP.md) with the Q4_K pack, run the example twice in one session. The launcher defaults to Hexagon with four host cores.
+
+```bash
+./mobius example.json --repeat 2
+MOBIUS_BACKEND=vk ./mobius example.json
+```
+
+To compare the larger Q8 pack, use `MOBIUS_PACK=q8 ./mobius example.json` or call the Python runner directly.
 
 ```bash
 taskset -c 0-3 .venv/bin/python run.py htp example.json --pack q8 --repeat 2
@@ -20,16 +27,30 @@ The Python host uses the upstream model's tokenizer, recurrence, attention and d
 
 This is hybrid inference. Embeddings, normalization, small gating projections, convolution, recurrent state, attention mixing and final probability calculation remain on the CPU. A standalone BF16 run is used only as a functional control. This project does not implement chat generation or the optional multimodal extensions.
 
-## First Q8 results
+The [Hexagon profile](results/evidence.json) confirms positive HMX cycle counts for each of the 275 expected matrix products on the Q4_K example. A [separate restore](results/restored.jsonl) loaded the Q8 pack with the pinned Python code and no original BF16 shards. Both streamed requests reproduced the original Q8 answers and probabilities.
 
-One pass over [six synthetic requests](cases.json) on a 48 GB Zenbook A16. The 14 answers include repeats, so they provide a regression check only. Times measure the decision call and exclude imports, initialization and shutdown.
+## Which pack to use
 
-| Device | First 2 questions with upload | Same 2 in reverse order, resident | Expected labels |
-|---|---:|---:|---:|
-| [Hexagon v81](results/htp-q8.jsonl) | 7.61 s | 3.38 s | 14/14 |
-| [Adreno Vulkan](results/vk-q8.jsonl) | 14.01 s | 7.44 s | 14/14 |
+**Start with Q4_K on Hexagon.** It has the smallest footprint and the shortest first call in this test. Q8 stayed closest to BF16 probabilities on the two-question control. The mixed build stores attention projections in Q8_0 and feed-forward projections in Q4_K. The other two use one format for all 200 accelerator matrices. Sizes include the host tensors and are decimal GB.
 
-The [BF16 control](results/reference.jsonl) ran only the first request. The largest absolute probability changes on it were 0.00228 on Hexagon and 0.00187 on Adreno. A Vulkan constant-input probe initially returned 16 instead of 32. The worker now requests FP32 accumulation and the probe returns 32. See [matrix tests](SETUP.md#build-and-check) for how to check a new build.
+| Device and pack | Disk | First pair with upload | Warm pair | Warm separate calls combined | Largest probability change vs BF16 |
+|---|---:|---:|---:|---:|---:|
+| [Hexagon Q4_K](results/htp-q4k.jsonl) | 5.95 GB | 6.01 s | 3.34 s | 5.06 s | 0.00567 |
+| [Hexagon mixed](results/htp-mixed.jsonl) | 6.99 GB | 6.38 s | 3.36 s | 5.08 s | 0.01553 |
+| [Hexagon Q8](results/htp-q8.jsonl) | 9.41 GB | 7.61 s | 3.38 s | 5.09 s | 0.00228 |
+| [Adreno Q4_K](results/vk-q4k.jsonl) | 5.95 GB | 11.70 s | 7.35 s | 11.07 s | 0.00660 |
+| [Adreno mixed](results/vk-mixed.jsonl) | 6.99 GB | 12.67 s | 7.34 s | 11.17 s | 0.01517 |
+| [Adreno Q8](results/vk-q8.jsonl) | 9.41 GB | 14.01 s | 7.44 s | 11.81 s | 0.00187 |
+
+Each combination matched **14/14 expected labels** in one pass over [six synthetic requests](cases.json) on a 48 GB Zenbook A16. These include repeats. Treat them as regression checks. The [BF16 control](results/reference.jsonl) covered only the first request. All times measure the decision call and exclude imports, initialization and shutdown. The warm pair reverses question order. Some Q4_K testing overlapped with assembling the mixed pack, so small timing differences warrant a separate controlled benchmark.
+
+The Vulkan constant-input probe initially returned 16 instead of 32. The worker now requests FP32 accumulation and the probe returns 32. See [matrix tests](SETUP.md#build-and-check) for how to check a new build.
+
+## Keep feed-forward operations on the device
+
+Run `./mobius example.json --device-mlp` to include SwiGLU in the accelerator graph. This experimental option avoids sending intermediate activation matrices to the host. The [Q4_K Hexagon run](results/htp-mlp.jsonl) matched 14/14 labels. The warm pair took 2.82 s and the two separate calls took 4.39 s combined. The [Adreno run](results/vk-mlp.jsonl) also matched 14/14 labels, with a 6.26 s warm pair. The new graph changes intermediate precision, so the default remains the individually verified projection path.
+
+For a larger example, run `./mobius batch.json --device-mlp`. The [museum example](batch.json) asks eight questions about one notice. [Hexagon returned all eight expected answers](results/batch.jsonl) in 16.92 s including weight upload. The 612 input tokens crossed the worker's 512-row limit, so it dispatched 550 projection products. This shows how the runner splits larger inputs and does not imply a 512-token context limit.
 
 ## Reuse and attribution
 

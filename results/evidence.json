@@ -1,0 +1,10 @@
+{
+  "pack": "q4k",
+  "device": "HTP0",
+  "matrices": 200,
+  "positive_cycle_events": 275,
+  "sum_op_cycles": 460469879,
+  "kernels": {
+    "hmx-tiled": 275
+  }
+}

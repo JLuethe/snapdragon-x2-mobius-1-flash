@@ -82,3 +82,27 @@ Profile a single request. Use the summary script to check for one positive-cycle
 MOBIUS_PROFILE=1 taskset -c 0-3 .venv/bin/python run.py htp example.json --pack q4k 2>local/trace.log
 python3 evidence.py local/q4k/x2.json local/trace.log
 ```
+
+## Build the mixed pack from two existing packs
+
+If both `local/q4k` and `local/q8` exist, `python3 compose.py` checks both manifests, copies the Q8_0 attention and Q4_K feed-forward blocks and writes a new `local/mixed` directory. This avoids a second quantization pass. The script refuses to replace an existing mixed directory. The direct `pack.py mixed` route only needs the original BF16 checkpoint.
+
+## Regression checks
+
+```bash
+python3 -m unittest
+python3 report.py results
+python3 check.py results/reference.jsonl results/{htp,vk}-{q4k,q8,mixed}.jsonl
+```
+
+Use Bash for the brace expansion above. The report computes the sum of the two single-question timings alongside the warm paired request. The first request for every run includes loading matrices onto the device. To verify a restored pack against the independent repository record, run e.g. `(cd local/q8 && sha256sum -c ../../results/q8.sha256)` when local is a regular directory. With symlinked storage use an absolute path to the checksums.
+
+## Device feed-forward graphs
+
+Run `./build.sh` again after updating the worker protocol. With `--device-mlp`, each feed-forward invocation sends one input to the backend. The backend computes gate and up projections, SwiGLU and the down projection in a single graph. Three projection results no longer travel back and forth through the Python host. For the short fixture this reduces graph submissions from 275 to 187 while keeping all 275 matrix products. The graph changes intermediate precision, so compare probabilities before choosing it for a workload. Use the separate-projection path for the per-matrix profile script.
+
+```bash
+./mobius cases.json --device-mlp >local/mlp.jsonl
+python3 check.py results/reference.jsonl local/mlp.jsonl
+./mobius batch.json --device-mlp
+```
