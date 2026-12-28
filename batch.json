@@ -1,0 +1,13 @@
+{
+  "state": "The museum opens at 10 am Tuesday through Sunday. It closes at 5 pm except Fridays, when it stays open until 8 pm. Entry costs $12 for adults and is free for children under 12. Wheelchairs are available at the entrance. On-site parking is temporarily closed for repairs. The cafe accepts cards only.",
+  "questions": {
+    "monday": {"type":"noul","instructions":"Can I visit on a Monday?"},
+    "friday": {"type":"noul","instructions":"Is the museum open at 7 pm on Friday?"},
+    "saturday": {"type":"noul","instructions":"Is the museum open at 7 pm on Saturday?"},
+    "child": {"type":"noul","instructions":"Does a 7-year-old get free admission?"},
+    "parking": {"type":"noul","instructions":"Can visitors park on site right now?"},
+    "cash": {"type":"noul","instructions":"Can I pay cash in the cafe?"},
+    "wheelchair": {"type":"noul","instructions":"Can I get a wheelchair at the entrance?"},
+    "fee": {"type":"choice","instructions":"What is the adult entry fee?","criteria":{"twelve":"12 dollars","ten":"10 dollars","zero":"Free"}}
+  }
+}
