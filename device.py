@@ -36,6 +36,8 @@ def launch(backend, fd):
             GGML_HEXAGON_HOSTBUF="0",
             GGML_HEXAGON_OPLOWER="0",
             GGML_HEXAGON_MM_SELECT="2",
+            GGML_HEXAGON_PROFILE="1" if os.getenv("MOBIUS_PROFILE") == "1" else "0",
+            GGML_HEXAGON_VERBOSE="1" if os.getenv("MOBIUS_PROFILE") == "1" else "0",
             ZAYA_STRICT="1",
         )
     elif backend == "vk":

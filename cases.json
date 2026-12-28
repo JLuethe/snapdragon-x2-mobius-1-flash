@@ -1,0 +1,42 @@
+[
+  {
+    "state": "The vendor released a fix for Acme Reader on Linux. Windows is unaffected.",
+    "questions": {
+      "fix": {"type": "noul", "instructions": "Is a fix available?"},
+      "platform": {"type": "choice", "instructions": "Which platform is affected?", "criteria": {"linux": "Linux", "windows": "Windows"}}
+    }
+  },
+  {
+    "state": "The vendor released a fix for Acme Reader on Linux. Windows is unaffected.",
+    "questions": {
+      "platform": {"type": "choice", "instructions": "Which platform is affected?", "criteria": {"linux": "Linux", "windows": "Windows"}},
+      "fix": {"type": "noul", "instructions": "Is a fix available?"}
+    }
+  },
+  {
+    "state": "The vendor released a fix for Acme Reader on Linux. Windows is unaffected.",
+    "questions": {"fix": {"type": "noul", "instructions": "Is a fix available?"}}
+  },
+  {
+    "state": "The vendor released a fix for Acme Reader on Linux. Windows is unaffected.",
+    "questions": {"platform": {"type": "choice", "instructions": "Which platform is affected?", "criteria": {"linux": "Linux", "windows": "Windows"}}}
+  },
+  {
+    "state": "Order 407 arrived on Monday. The box was crushed and the glass was shattered. Please refund my entire purchase immediately.",
+    "questions": {
+      "refund": {"type": "noul", "instructions": "Does the customer request a refund?"},
+      "late": {"type": "noul", "instructions": "Does the customer explicitly say the package arrived late?"},
+      "team": {"type": "choice", "instructions": "Which team should handle this case?", "criteria": {"returns": "Damaged items and refunds", "tracking": "Where is my shipment?", "account": "Login or password issues"}},
+      "condition": {"type": "score", "instructions": "How damaged is the glass?", "criteria": ["Intact", "Minor scratches", "Broken"]}
+    }
+  },
+  {
+    "state": "The committee deferred the budget vote until July. All six members attended in person on Tuesday. They approved the minutes unanimously.",
+    "questions": {
+      "budget": {"type": "noul", "instructions": "Did the committee approve the budget at this meeting?"},
+      "minutes": {"type": "noul", "instructions": "Were the minutes approved?"},
+      "remote": {"type": "noul", "instructions": "Did anyone attend remotely?"},
+      "day": {"type": "choice", "instructions": "When did they meet?", "criteria": {"mon":"Monday","tue":"Tuesday","wed":"Wednesday"}}
+    }
+  }
+]

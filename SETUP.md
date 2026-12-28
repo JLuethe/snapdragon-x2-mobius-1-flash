@@ -1,0 +1,64 @@
+# Preparing an X2 Linux machine
+
+Use a 64-bit ARM Linux environment. The development target is a 48 GB ASUS Zenbook A16. Keep model files on a local filesystem with at least 30 GiB available for one conversion and the reference. Reserve more space for additional variants. The accelerator runtime requires a prepared machine with compatible drivers and GGML libraries.
+
+## Python and checkpoint
+
+Run commands from the checkout. Use an isolated environment. Python 3.12, uv, curl and a C++17 compiler are required for the procedure below.
+
+```bash
+uv venv --python 3.12
+uv pip install torch==2.16.0+cpu --index-url https://download.pytorch.org/whl/cpu
+uv pip install -r requirements.txt
+.venv/bin/python fetch.py
+export HF_HUB_OFFLINE=1
+```
+
+The downloader pins [this revision](https://huggingface.co/vllm-sr/mobius-1-flash/tree/4b60ab29d4ad62381f4af3deffca7c731031cc88) and checks the file digests before naming each file. Re-run after an interrupted download. The runner imports Python code from that snapshot, so review the files under `local/bf16` before inference. No extensions are loaded. The optional BF16 check is a short functional control.
+
+```bash
+.venv/bin/python run.py reference example.json
+```
+
+## Accelerator dependencies
+
+The worker uses the GGML headers and shared libraries of the [ZAYA build](https://github.com/JLuethe/snapdragon-x2-zaya-diffusion/blob/0f22313d420b0a05a65bb62c107e5d86bfdbe696/REPRODUCE.md), based on llama.cpp revision `2aefca1ff323eda6bf667344c5b63e90704ae706`. Skip the ZAYA model downloads. The default sibling directory is `../snapdragon-x2-zaya-diffusion`. Set `ZAYA_ROOT` at build and run time to override it. Both backends use this host build.
+
+**Hexagon v81** — Follow the [ZAYA Hexagon instructions](https://github.com/JLuethe/snapdragon-x2-zaya-diffusion/blob/0f22313d420b0a05a65bb62c107e5d86bfdbe696/HEXAGON.md) for compatible firmware, SDK, DSP library, FastRPC and plugin. Build the standard plugin with `scripts/npu/plugins.sh` in ZAYA. Set `FASTRPC_LIB` to the directory containing the compatible libcdsprpc.so if the default Dory sibling build is absent. Check read/write access to /dev/fastrpc-cdsp and /dev/dri/renderD128. No proprietary runtime binaries are included.
+
+**Adreno X2-90** — Use the Turnip Vulkan driver and a compatible [Vulkan module](https://github.com/JLuethe/snapdragon-x2-opencl-lab/blob/440a2390f175bdcfc764d5a7cffd8403b7ab5e99/vulkan-build.sh). The tested source checkout for that module was `5ceda6dfc410503d493fb303e9ddb72e0b4ef6f5`. Set `VK_MODULE` to the absolute path of libggml-vulkan.so and `VK_DRIVER_FILES` to the Turnip ICD JSON if installed elsewhere. Check the reported device name.
+
+## Build and check
+
+Use external power and run one workload at a time. The commands below use the same four-core host affinity as the lab checks. Adapt the CPU list to your system. Monitor temperature and available RAM. For the lab measurements we used the [X2 guard](https://github.com/JLuethe/snapdragon-x2-hexengine-lab/blob/main/scripts/guard.py) with a 75 °C stop, memory monitoring and a 600-second timeout.
+
+```bash
+./build.sh
+.venv/bin/python probe.py htp
+taskset -c 0-3 .venv/bin/python verify.py htp
+.venv/bin/python probe.py vk
+taskset -c 0-3 .venv/bin/python verify.py vk
+```
+
+Each backend can be tested independently. The probe repeats a known Q8_0 product with resident weights. The longer test uses seeded inputs, all five projection shapes and widths 16 and 65. It compares device output with FP32 multiplication after decoding exactly the same blocks. A relative L2 error of 3% or higher fails the test. This threshold catches gross execution problems and says nothing about model quality.
+
+## Pack and run
+
+```bash
+taskset -c 0-3 .venv/bin/python pack.py q4k
+(cd local/q4k && sha256sum -c SHA256SUMS)
+taskset -c 0-3 .venv/bin/python run.py htp example.json --pack q4k --repeat 2
+taskset -c 0-3 .venv/bin/python run.py vk example.json --pack q4k --repeat 2
+```
+
+Replace q4k throughout with mixed or q8 for another packing policy. Each pack includes host tensors and all 200 projection matrices. It uses the pinned upstream Python files under local/bf16. No BF16 projection shard is read during packed inference. The format is specific to this runner. It cannot be opened as a conventional GGUF.
+
+Pass a single request or an array of requests. Standard output is JSON Lines, one result per request. Device diagnostics go to standard error and can include local paths or addresses. Keep raw logs private.
+
+```bash
+taskset -c 0-3 .venv/bin/python run.py reference example.json > local/reference.jsonl
+taskset -c 0-3 .venv/bin/python run.py htp cases.json --pack q4k > local/test.jsonl
+.venv/bin/python check.py local/reference.jsonl local/test.jsonl
+```
+
+The six synthetic cases repeat the same questions together, reversed and individually, then exercise a refund request and meeting notes. The score check uses the most probable level. The reference comparison covers only the initial two-question example. The upstream template lists questions in the state, so reordering can change probabilities even when decisions agree.
