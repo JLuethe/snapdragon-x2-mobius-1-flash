@@ -1,0 +1,36 @@
+"""Download pinned core files, verifying Git blobs and LFS hashes."""
+import concurrent.futures, hashlib, json, subprocess
+from pathlib import Path
+
+rev = '4b60ab29d4ad62381f4af3deffca7c731031cc88'
+repo = 'vllm-sr/mobius-1-flash'
+root = Path('local/bf16')
+
+def fetch(entry):
+    name = entry['rfilename']
+    if name.startswith(('extensions/', 'jev/')) or not name.endswith(('.py','.safetensors','.json','.jinja','LICENSE','NOTICE')):
+        return
+    path = root/name
+    if '..' in Path(name).parts or Path(name).is_absolute():
+        raise ValueError(name)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    temp = path.with_suffix(path.suffix+'.part')
+    if not path.exists():
+        subprocess.run(['curl','-fsSL','--retry','5','-C','-','-o',str(temp),f'https://huggingface.co/{repo}/resolve/{rev}/{name}'],check=True)
+    source = path if path.exists() else temp
+    with source.open('rb') as f:
+        if 'lfs' in entry:
+            valid = hashlib.file_digest(f,'sha256').hexdigest() == entry['lfs']['sha256']
+        else:
+            valid = hashlib.sha1(f"blob {entry['size']}\0".encode()+f.read()).hexdigest() == entry['blobId']
+    if not valid:
+        raise ValueError(f'Invalid download: {source}')
+    source.replace(path)
+    print(name,flush=True)
+
+if __name__=='__main__':
+    data=json.loads(subprocess.check_output(['curl','-fsSL',f'https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true']))
+    if data['sha'] != rev:
+        raise ValueError('Unexpected revision')
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        list(pool.map(fetch,sorted(data['siblings'],key=lambda e:e['size'])))
