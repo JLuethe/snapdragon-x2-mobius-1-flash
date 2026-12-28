@@ -86,7 +86,7 @@ def convert(mode):
         for shard in sorted(set(index.values())):
             print(shard, flush=True)
             with safe_open(root / shard, framework="pt") as src:
-                for key in src:
+                for key in src.keys():  # noqa: SIM118
                     if not key.startswith(PREFIX):
                         raise ValueError(key)
                     name = key.removeprefix(PREFIX)

@@ -94,16 +94,26 @@ def main():
     )
     parser.add_argument("--pack", choices=LAYOUTS, default="q4k")
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Keep weights resident and accept one JSON request per line",
+    )
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("repeat must be positive")
     from local.bf16 import modeling_mobius as api
 
-    requests = json.load(args.input)
-    if isinstance(requests, dict):
-        requests = [requests]
-    if not requests:
-        parser.error("empty workload")
+    if args.stream:
+        if args.repeat != 1:
+            parser.error("streaming requires repeat=1")
+        requests = (json.loads(line) for line in args.input if line.strip())
+    else:
+        requests = json.load(args.input)
+        if isinstance(requests, dict):
+            requests = [requests]
+        if not requests:
+            parser.error("empty workload")
     with contextlib.ExitStack() as stack:
         start = time.monotonic()
         device = None

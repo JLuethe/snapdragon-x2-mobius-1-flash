@@ -1,5 +1,6 @@
 """Download pinned core files, verifying Git blobs and LFS hashes."""
 
+import argparse
 import concurrent.futures
 import hashlib
 import json
@@ -55,6 +56,13 @@ def fetch(entry):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--code-only",
+        action="store_true",
+        help="Get upstream runtime for an existing X2 pack",
+    )
+    args = parser.parse_args()
     data = json.loads(
         subprocess.check_output(
             [
@@ -66,5 +74,11 @@ if __name__ == "__main__":
     )
     if data["sha"] != rev:
         raise ValueError("Unexpected revision")
+    if args.code_only:
+        data["siblings"] = [
+            e
+            for e in data["siblings"]
+            if e["rfilename"].endswith((".py", "LICENSE", "NOTICE"))
+        ]
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         list(pool.map(fetch, sorted(data["siblings"], key=lambda e: e["size"])))
