@@ -62,3 +62,23 @@ taskset -c 0-3 .venv/bin/python run.py htp cases.json --pack q4k > local/test.js
 ```
 
 The six synthetic cases repeat the same questions together, reversed and individually, then exercise a refund request and meeting notes. The score check uses the most probable level. The reference comparison covers only the initial two-question example. The upstream template lists questions in the state, so reordering can change probabilities even when decisions agree.
+
+## Keep the model resident
+
+For a long-lived local process pass `--stream` and supply one complete request per line. The worker exits at end of input. No port is opened.
+
+```bash
+python -c 'import json; print(json.dumps(json.load(open("example.json"))))' | \
+  taskset -c 0-3 .venv/bin/python run.py htp --pack q8 --stream
+```
+
+If restoring an existing X2 pack under `local/<mode>`, use `fetch.py --code-only` to get the pinned upstream Python code and license files without redownloading BF16 weights. Verify the pack against the matching published checksums before use.
+
+## Verify dispatch
+
+Profile a single request. Use the summary script to check for one positive-cycle matrix event per projection in each layer and two events per projection in each recurrent layer. Keep the raw log private.
+
+```bash
+MOBIUS_PROFILE=1 taskset -c 0-3 .venv/bin/python run.py htp example.json --pack q4k 2>local/trace.log
+python3 evidence.py local/q4k/x2.json local/trace.log
+```
