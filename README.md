@@ -4,9 +4,15 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 
 [Build and installation](SETUP.md) · [Graph experiments and profiling](GRAPHS.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
 
-[![Snowy New Year dragon illustration showing how Möbius shares a document across questions, runs 44 layer passes and uses Hexagon for core text decisions](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
+[![Happy New Years 2027 comic with a flying ribbon-tailed dragon, the Möbius layer loop and the six extensions Extract, Span, Verify, Relation, Box and Track](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
 
-[Open the full-resolution graphic](assets/Mobius-Dragon.png) · The diagram shows the core text path. The [hybrid runtime](HYBRID.md) also uses Adreno for vision and moves question attention to Hexagon.
+[Open the New Year poster](assets/Mobius-Dragon.png)
+
+[The MOBIUS Team](https://huggingface.co/vllm-sr/mobius-1-flash#citation) built MOBIUS-1 Flash on [Qwen3.5-9B](https://huggingface.co/vllm-sr/mobius-1-flash/blob/main/NOTICE). A decision head scores possible answers directly. Questions can share the document’s attention keys, values and recurrent memory while keeping their own tokens separate.
+
+Each four-layer group contains three Gated DeltaNet layers and one bidirectional attention layer. The groups covering layers 5–8, 9–12 and 13–16 each run twice using the same weights. Each pass blends its input and output equally. This gives 44 layer passes from 32 distinct layers. [See the model implementation](https://huggingface.co/vllm-sr/mobius-1-flash/blob/4b60ab29d4ad62381f4af3deffca7c731031cc88/mobius_network.py).
+
+[Abdelkareem Elkhateb](https://github.com/abdelkareemkobo)’s [HexEngine DSP code](https://github.com/abdelkareemkobo/hexengine/blob/main/dsp/hex2_vm.c) inspired two [Snapdragon experiments](GRAPHS.md). The profiler measures individual operations, and the grouped projection graph reuses one input for queries, keys and values. This port implements those ideas with GGML.
 
 ## New hybrid runtime
 
