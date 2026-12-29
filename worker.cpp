@@ -11,9 +11,26 @@
 #include <algorithm>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <cstdint>
 
 int main(int argc, char **argv) {
-    if (argc != 4 || !ggml_backend_load(argv[1])) return 2;
+    if ((argc != 4 && argc != 6) || !ggml_backend_load(argv[1])) return 2;
+    constexpr size_t max_activation = 512u * 12288 * sizeof(float);
+    float *shared = nullptr;
+    const char *pack = nullptr;
+    size_t pack_size = 0;
+    if (argc == 6) {
+        int pack_fd = atoi(argv[4]), shared_fd = atoi(argv[5]);
+        struct stat st{};
+        if (fstat(pack_fd, &st) || st.st_size <= 0) return 21;
+        pack_size = st.st_size;
+        pack = static_cast<const char *>(mmap(nullptr, pack_size, PROT_READ, MAP_PRIVATE, pack_fd, 0));
+        if (fstat(shared_fd, &st) || st.st_size != (off_t)max_activation) return 21;
+        shared = static_cast<float *>(mmap(nullptr, max_activation, PROT_READ|PROT_WRITE, MAP_SHARED, shared_fd, 0));
+        if (pack == MAP_FAILED || shared == MAP_FAILED) return 21;
+    }
     int fd = atoi(argv[2]);
     auto dev = ggml_backend_init_by_name(argv[3], nullptr);
     if (!dev || strcmp(ggml_backend_name(dev), argv[3])) return 3;
@@ -51,12 +68,21 @@ int main(int argc, char **argv) {
             ggml_set_name(w, name);
             // recv overwrites the whole buffer. Do not zero-fill each matrix.
             const size_t bytes = ggml_nbytes(w);
-            if (bytes > staged_capacity) {
-                staging.reset(new char[bytes]);
-                staged_capacity = bytes;
-                ++allocations;
+            const char *data;
+            if (pack) {
+                uint64_t offset;
+                if (recv(fd, &offset, sizeof offset, MSG_WAITALL) != sizeof offset ||
+                    offset > pack_size || bytes > pack_size - offset) return 22;
+                data = pack + offset;
+            } else {
+                if (bytes > staged_capacity) {
+                    staging.reset(new char[bytes]);
+                    staged_capacity = bytes;
+                    ++allocations;
+                }
+                if (recv(fd, staging.get(), bytes, MSG_WAITALL) != (ssize_t)bytes) return 6;
+                data = staging.get();
             }
-            if (recv(fd, staging.get(), bytes, MSG_WAITALL) != (ssize_t)bytes) return 6;
             weight_bytes += bytes;
             // HTP has 64 map slots. Pack multiple projections into each allocation.
             size_t need = ggml_backend_buft_get_alloc_size(buft, w) + ggml_backend_buft_get_alignment(buft);
@@ -70,7 +96,7 @@ int main(int argc, char **argv) {
                 arena = ggml_tallocr_new(buf);
             }
             if (ggml_tallocr_alloc(&arena, w) != GGML_STATUS_SUCCESS) return 18;
-            ggml_backend_tensor_set(w, staging.get(), 0, bytes);
+            ggml_backend_tensor_set(w, data, 0, bytes);
 
             weights.push_back(w);
         }
@@ -113,18 +139,23 @@ int main(int argc, char **argv) {
             if (ggml_tallocr_alloc(&tmp, t) != GGML_STATUS_SUCCESS ||
                 (t != x && !ggml_backend_supports_op(dev, t))) return 8;
         }
-        values.resize(std::max(d,rows)*width);
+        if (!shared) values.resize(std::max(d,rows)*width);
+        float *io = shared ? shared : values.data();
         auto bytes = (ssize_t)ggml_nbytes(x);
-        if (recv(fd, values.data(), bytes, MSG_WAITALL) != bytes) return 9;
-        ggml_backend_tensor_set(x, values.data(), 0, bytes);
+        if (!shared && recv(fd, io, bytes, MSG_WAITALL) != bytes) return 9;
+        ggml_backend_tensor_set(x, io, 0, bytes);
         if (ggml_backend_graph_compute(dev, gf) != GGML_STATUS_SUCCESS) return 10;
         bytes = ggml_nbytes(y);
-        ggml_backend_tensor_get(y, values.data(), 0, bytes);
-        for (int j=0; j<rows*width; ++j) if (!__builtin_isfinite(values[j])) return 11;
-        for (ssize_t sent = 0; sent < bytes;) {
-            auto wrote = send(fd, (char*)values.data()+sent, bytes-sent, MSG_NOSIGNAL);
-            if (wrote <= 0) return 12;
-            sent += wrote;
+        ggml_backend_tensor_get(y, io, 0, bytes);
+        for (int j=0; j<rows*width; ++j) if (!__builtin_isfinite(io[j])) return 11;
+        if (shared) {
+            if (send(fd, "!", 1, MSG_NOSIGNAL) != 1) return 12;
+        } else {
+            for (ssize_t sent = 0; sent < bytes;) {
+                auto wrote = send(fd, (char*)io+sent, bytes-sent, MSG_NOSIGNAL);
+                if (wrote <= 0) return 12;
+                sent += wrote;
+            }
         }
         calls += mlp ? 3 : 1;
 
@@ -137,5 +168,12 @@ int main(int argc, char **argv) {
     for (auto b : buffers) ggml_backend_buffer_free(b);
     ggml_free(wc);
     ggml_backend_free(dev);
+    // On this FastRPC build, its listener can race the driver's exit-time
+    // destructors. After explicit GGML cleanup terminate this dedicated HTP
+    // child as a unit. Keep all earlier error statuses and Vulkan teardown.
+    if (!strcmp(argv[3], "HTP0")) {
+        fflush(stderr);
+        std::_Exit(calls ? 0 : 13);
+    }
     return calls ? 0 : 13;
 }

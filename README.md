@@ -52,6 +52,19 @@ Run `./mobius example.json --device-mlp` to include SwiGLU in the accelerator gr
 
 For a larger example, run `./mobius batch.json --device-mlp`. The [museum example](batch.json) asks eight questions about one notice. [Hexagon returned all eight expected answers](results/batch.jsonl) in 16.92 s including weight upload. The 612 input tokens crossed the worker's 512-row limit, so it dispatched 550 projection products. This shows how the runner splits larger inputs and does not imply a 512-token context limit.
 
+## Reduce accelerator transfer time
+
+Rebuild with `./build.sh` and try `./mobius example.json --device-mlp --mapped`. The worker reads compressed matrices directly from a file mapping and shares a reusable activation buffer with the host. This option requires no new model download.
+
+[Battery comparison](results/transport/) on the Q4_K Hexagon feed-forward path, with the same two questions and four host cores. Every answer and probability matched across all 16 calls.
+
+| Decision call | Socket median | Mapped median | Time saved |
+|---|---:|---:|---:|
+| First including weight upload, two samples per mode | 7.700 s | 5.998 s | 22.1% |
+| Resident, six samples per mode | 4.351 s | 4.052 s | 6.9% |
+
+The earlier tables used external power. Compare the two modes within this battery test. [Reproduction instructions](SETUP.md#mapped-worker-transport) include the run order and validation command.
+
 ## Reuse and attribution
 
 The independent runner and tools use the MIT license. The worker adapts the [LLaDA resident worker](https://github.com/JLuethe/snapdragon-x2-llada-diffusion/blob/a20dd77f916a107dab2e294729d4b4e0a395001b/npu/worker.cpp). GGML, device software and upstream files retain their respective licenses. The original [Apache 2.0 license](https://huggingface.co/vllm-sr/mobius-1-flash/blob/main/LICENSE) and [NOTICE](https://huggingface.co/vllm-sr/mobius-1-flash/blob/main/NOTICE) accompany local conversions. These are repacked and quantized versions of the original model. No training was performed. No weights are stored in Git.

@@ -17,6 +17,31 @@ from fetch import rev, root
 from pack import LAYOUTS
 
 
+def dispatch(device, x, rows, submit):
+    """Use one synchronous activation slot. Copy the answer out before reusing it."""
+    result = torch.empty(len(x), rows, dtype=x.dtype)
+    for part, dest in zip(x.split(512), result.split(512), strict=True):
+        if device.shared is None:
+            src = part.float().contiguous()
+            out = torch.empty(dest.shape, dtype=torch.float32)
+        else:
+            slot = torch.frombuffer(
+                device.shared,
+                dtype=torch.float32,
+                count=max(part.numel(), dest.numel()),
+            )
+            src = slot[: part.numel()].view(part.shape)
+            out = slot[: dest.numel()].view(dest.shape)
+            src.copy_(part)
+        submit(
+            len(part),
+            memoryview(src.numpy()).cast("B"),
+            memoryview(out.numpy()).cast("B"),
+        )
+        dest.copy_(out)
+    return result
+
+
 class Projection:
     """Callable bound to one resident matrix. Only activations move on reuse."""
 
@@ -26,6 +51,8 @@ class Projection:
         self.offset, self.size = entry[3:]
 
     def weights(self):
+        if self.device.shared is not None:
+            return self.offset
         self.file.seek(self.offset)
         return self.file.read(self.size)
 
@@ -33,18 +60,13 @@ class Projection:
         rows, cols, _ = self.spec
         if x.ndim != 2 or x.size(1) != cols:
             raise ValueError(self.name)
-        result = torch.empty(len(x), rows, dtype=torch.float32)
-        for part, dest in zip(x.split(512), result.split(512)):
-            src = part.float().contiguous()
+
+        def submit(width, inputs, output):
             self.device.product(
-                self.name,
-                self.spec,
-                len(src),
-                memoryview(src.numpy()).cast("B"),
-                memoryview(dest.numpy()).cast("B"),
-                self.weights,
+                self.name, self.spec, width, inputs, output, self.weights
             )
-        return result.to(x.dtype)
+
+        return dispatch(self.device, x, rows, submit)
 
 
 class DeviceMLP:
@@ -56,18 +78,12 @@ class DeviceMLP:
     def __call__(self, x, adapter=None):
         if adapter is not None:
             raise ValueError("MLP adapters unsupported")
-        result = torch.empty_like(
-            x, dtype=torch.float32, memory_format=torch.contiguous_format
-        )
-        for part, dest in zip(x.split(512), result.split(512)):
-            src = part.float().contiguous()
-            self.parts[0].device.mlp(
-                self.parts,
-                len(src),
-                memoryview(src.numpy()).cast("B"),
-                memoryview(dest.numpy()).cast("B"),
-            )
-        return result.to(x.dtype)
+        device = self.parts[0].device
+
+        def submit(width, inputs, output):
+            device.mlp(self.parts, width, inputs, output)
+
+        return dispatch(device, x, 4096, submit)
 
 
 def packed(folder, api, device, file, device_mlp):
@@ -130,9 +146,14 @@ def main():
         action="store_true",
         help="Run each whole feed-forward sublayer as one device graph",
     )
+    parser.add_argument(
+        "--mapped",
+        action="store_true",
+        help="Map device weights and share the activation buffer with the worker",
+    )
     args = parser.parse_args()
-    if args.device_mlp and args.backend == "reference":
-        parser.error("choose an accelerator for device MLP")
+    if (args.device_mlp or args.mapped) and args.backend == "reference":
+        parser.error("choose an accelerator for --mapped or --device-mlp")
     if args.repeat < 1:
         parser.error("repeat must be positive")
     from local.bf16 import modeling_mobius as api
@@ -157,7 +178,9 @@ def main():
         else:
             folder = Path("local") / args.pack
             file = stack.enter_context((folder / "projections.bin").open("rb"))
-            device = stack.enter_context(Device(args.backend))
+            device = stack.enter_context(
+                Device(args.backend, file if args.mapped else None)
+            )
             model = packed(folder, api, device, file, args.device_mlp)
         print(
             f"Initialization {time.monotonic() - start:.3f}s, device weights upload on first use",
@@ -178,6 +201,7 @@ def main():
                         {
                             "backend": args.backend,
                             "device_mlp": args.device_mlp,
+                            "mapped": args.mapped,
                             "pack": args.pack if device else "bf16",
                             "repeat": i,
                             "case": j,

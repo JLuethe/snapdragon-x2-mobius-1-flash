@@ -1,5 +1,6 @@
 """A separate GGML process owns all device allocations for one model."""
 
+import mmap
 import os
 import socket
 import struct
@@ -19,7 +20,7 @@ VK = Path(
 BLOCKS = {"q4k": (12, 256, 144), "q8": (8, 32, 34), "q4": (2, 32, 18)}
 
 
-def launch(backend, fd):
+def launch(backend, fd, extra=()):
     env = {
         key: os.environ[key]
         for key in ("HOME", "PATH", "XDG_RUNTIME_DIR")
@@ -50,19 +51,30 @@ def launch(backend, fd):
     if not plugin.is_file():
         raise FileNotFoundError(plugin)
     return subprocess.Popen(
-        ["local/worker", plugin, str(fd), name],
-        pass_fds=(fd,),
+        ["local/worker", plugin, str(fd), name, *map(str, extra)],
+        pass_fds=(fd, *extra),
         env=env,
         stdout=subprocess.DEVNULL,
     )
 
 
 class Device:
-    def __init__(self, backend):
+    def __init__(self, backend, pack=None):
         self.sock, child = socket.socketpair()
         self.sock.settimeout(120)
+        self.shared = None
         with child:
-            self.proc = launch(backend, child.fileno())
+            if pack is None:
+                self.proc = launch(backend, child.fileno())
+            else:
+                fd = os.memfd_create("mobius-activation")
+                try:
+                    size = 512 * 12288 * 4
+                    os.ftruncate(fd, size)
+                    self.shared = mmap.mmap(fd, size)
+                    self.proc = launch(backend, child.fileno(), (pack.fileno(), fd))
+                finally:
+                    os.close(fd)
         self.ids = {}
         self.calls = 0
 
@@ -77,6 +89,9 @@ class Device:
             self.proc.kill()
             self.proc.wait()
             raise
+        finally:
+            if self.shared is not None:
+                self.shared.close()
         if status and not kind:
             raise RuntimeError(f"worker exited {status}")
 
@@ -88,6 +103,9 @@ class Device:
         self.sock.sendall(struct.pack("=5i", index, width, cols, rows, dtype))
         if new:
             self.sock.sendall(struct.pack("64s", name.encode()))
+            if self.shared is not None:
+                self.sock.sendall(struct.pack("=Q", weights()))
+                return index
             data = weights()
             if len(data) != rows * cols // block * size:
                 raise ValueError("wrong projection size")
@@ -118,6 +136,11 @@ class Device:
         self.calls += 3
 
     def exchange(self, name, inputs, output):
+        if self.shared is not None:
+            if self.sock.recv(1) != b"!":
+                raise RuntimeError(f"{name} shared worker stopped ({self.proc.poll()})")
+            # The worker has replaced the input in the shared slot.
+            return
         self.sock.sendall(inputs)
         view = memoryview(output)
         while view:

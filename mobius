@@ -5,7 +5,7 @@ root=$(dirname "$(realpath "$0")")
 backend=${MOBIUS_BACKEND:-htp}
 pack=${MOBIUS_PACK:-q4k}
 if [[ ${1:-} == --help ]]; then
-    echo "Usage: mobius [request.json|-] [--stream] [--repeat N] [--device-mlp]"
+    echo "Usage: mobius [request.json|-] [--stream] [--repeat N] [--device-mlp] [--mapped]"
     echo "MOBIUS_BACKEND=htp|vk  MOBIUS_PACK=q4k|mixed|q8  MOBIUS_CORES=0-3"
     exit
 fi

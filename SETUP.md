@@ -106,3 +106,29 @@ Run `./build.sh` again after updating the worker protocol. With `--device-mlp`, 
 python3 check.py results/reference.jsonl local/mlp.jsonl
 ./mobius batch.json --device-mlp
 ```
+
+## Mapped worker transport
+
+Rebuild with `./build.sh` after updating. Run `./mobius example.json --device-mlp --mapped` for the experimental shared-memory path. Leave out `--mapped` to send weights and activations over the socket. Both paths use the same packs. Finish inference before replacing a pack.
+
+The worker maps projections.bin read-only and receives each matrix offset once. The host and worker share one 24 MiB Linux memfd, large enough for 512 × 12,288 FP32 values. Commands and completion notifications still use a private socket. The worker consumes each input before writing back its output. The host copies that result out before submitting another graph. The accelerator still loads weights and transfers activations through GGML.
+
+To reproduce the short battery comparison on an already prepared machine, keep the power source, affinity and pack constant. The tests used four new processes in mapped, socket, socket, mapped order. Each process measured the first decision call and three warm calls. File caches were left intact. Use the same thermal and memory monitoring for both modes.
+
+```bash
+./mobius example.json --device-mlp --repeat 4 --mapped > local/direct1.jsonl
+./mobius example.json --device-mlp --repeat 4 > local/control1.jsonl
+./mobius example.json --device-mlp --repeat 4 > local/control2.jsonl
+./mobius example.json --device-mlp --repeat 4 --mapped > local/direct2.jsonl
+python3 compare_transport.py local/{direct1,control1,control2,direct2}.jsonl
+```
+
+The comparison fails on a different answer, probability, token count or projection count. The reported medians cover this example only. The first decision includes weight upload and excludes Python startup and model initialization.
+
+## FastRPC shutdown after resume
+
+After a suspend and resume on the A16, a short HTP probe occasionally returned both correct products and then failed with SIGSEGV. A second trace showed a FastRPC listener in remote_handle_invoke_domain during process teardown. Keeping the driver mapped alone did not resolve the problem.
+
+The dedicated HTP worker now frees its GGML buffers, context and backend, flushes diagnostics and uses C++ `std::_Exit` to skip process-wide exit handlers. This workaround applies only to normal HTP worker shutdown. Computation errors and unexpected process failures still propagate. Vulkan keeps its usual exit path. The system FastRPC library is unchanged.
+
+On the affected machine, 25 consecutive fresh HTP probe processes completed after the workaround, with all 50 products equal to 32. A [full-model check](results/transport/post.jsonl) then matched the saved Q4_K feed-forward result exactly. This test covered a single resumed laptop. The [Adreno smoke test](results/transport/mapped-vk.jsonl) also matched its saved first request. The [six mapped Hexagon requests](results/transport/mapped-cases.jsonl) and crossover measurements preceded the final exit-only change.
