@@ -6,7 +6,7 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 
 [![New Year fireworks over a dragon and a diagram of Möbius on Snapdragon X2 showing Q4_K conversion, Hexagon language processing, Adreno vision and CPU orchestration](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
 
-[Open the New Year poster](assets/Mobius-Dragon.png)
+[Open the New Year poster](assets/Mobius-Dragon.png) · [Check the claims and replay the fireworks example](POSTER.md) · [Download the v81 pack on Hugging Face](https://huggingface.co/Jpluethe/MOBIUS-1-Flash-Snapdragon-X2-HTP)
 
 [The MOBIUS Team](https://huggingface.co/vllm-sr/mobius-1-flash#citation) built MOBIUS-1 Flash on [Qwen3.5-9B](https://huggingface.co/vllm-sr/mobius-1-flash/blob/main/NOTICE). [Semantic Router Labs](https://huggingface.co/vllm-sr) publishes the checkpoint. The model card also describes serving it with [vLLM Semantic Router](https://vllm-sr.ai/).
 
@@ -22,7 +22,7 @@ Run `./mobius extension.json --hybrid` after [preparing the extensions](EXTENSIO
 
 ## First decision
 
-On a [prepared machine](SETUP.md) with the Q4_K pack, run the example twice in one session. The launcher defaults to Hexagon with four host cores.
+On a [prepared machine](SETUP.md) with the Q4_K pack, run the example three times in one session. The launcher defaults to Hexagon with four host cores.
 
 ```bash
 ./mobius example.json --fast --repeat 3

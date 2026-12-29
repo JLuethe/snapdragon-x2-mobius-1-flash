@@ -1,0 +1,14 @@
+{
+  "state": "Fireworks start at midnight.",
+  "questions": {
+    "when": {
+      "type": "choice",
+      "instructions": "When do the fireworks start?",
+      "criteria": {"midnight": "Midnight", "ten": "10 pm", "noon": "Noon"}
+    },
+    "early": {
+      "type": "noul",
+      "instructions": "Do the fireworks start before 10 pm on the evening leading up to midnight?"
+    }
+  }
+}

@@ -2,6 +2,21 @@
 
 Use a 64-bit ARM Linux environment. The development target is a 48 GB ASUS Zenbook A16. Keep model files on a local filesystem with at least 30 GiB available for one conversion and the reference. Reserve more space for additional variants. The accelerator runtime requires a prepared machine with compatible drivers and GGML libraries.
 
+## Download the prebuilt v81 pack
+
+For **text on Hexagon**, create the Python environment below and install the accelerator dependencies. Skip the full BF16 download, reference run and local conversion. Run the following from the project root before enabling offline mode. The [6.39 GB pack](https://huggingface.co/Jpluethe/MOBIUS-1-Flash-Snapdragon-X2-HTP) uses a custom layout specific to this worker. Review the pinned Python modules in `local/bf16` before inference.
+
+```bash
+.venv/bin/python fetch.py --code-only
+.venv/bin/hf download Jpluethe/MOBIUS-1-Flash-Snapdragon-X2-HTP --local-dir local/v81
+root=$PWD
+(cd local/v81 && sha256sum -c "$root/results/attention/v81.sha256")
+./build.sh
+MOBIUS_PACK=v81 ./mobius new-year.json --fast --final-only
+```
+
+Expect midnight and a score below 0.5 for the early start. The optional [hybrid path](HYBRID.md) needs additional files including upstream vision weights and extensions.
+
 ## Python and checkpoint
 
 Run commands from the checkout. Use an isolated environment. Python 3.12, uv, curl and a C++17 compiler are required for the procedure below.
