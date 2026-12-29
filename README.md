@@ -4,6 +4,10 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 
 [Build and installation](SETUP.md) · [Graph experiments and profiling](GRAPHS.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
 
+[![Snowy New Year dragon illustration showing how Möbius shares a document across questions, runs 44 layer passes and uses Hexagon for core text decisions](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
+
+[Open the full-resolution graphic](assets/Mobius-Dragon.png) · The diagram shows the core text path. The [hybrid runtime](HYBRID.md) also uses Adreno for vision and moves question attention to Hexagon.
+
 ## New hybrid runtime
 
 Run `./mobius extension.json --hybrid` after [preparing the extensions](EXTENSIONS.md) and rebuilding with `./build.sh`. The new worker runs low-rank adapters and question attention on Hexagon. It starts a second worker on Adreno for image and video encoding when needed. See [device placement, limits and measurements](HYBRID.md). Relation and Track still miss their synthetic checks.
