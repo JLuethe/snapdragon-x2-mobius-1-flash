@@ -86,7 +86,9 @@ class DeviceMLP:
         return dispatch(device, x, 4096, submit)
 
 
-def packed(folder, api, device, file, device_mlp):
+def packed(folder, api, device, file, device_mlp, *, extensions=()):
+    if extensions and device_mlp:
+        raise ValueError("Use separate projections for extension adapters")
     info = json.loads((folder / "x2.json").read_text())
     matrices = info["matrices"]
     tiled = folder.name == "v81"
@@ -130,7 +132,9 @@ def packed(folder, api, device, file, device_mlp):
     network.load_state_dict(load_file(folder / "host.safetensors"), assign=True)
     with patch.object(api, "language", return_value=api.in_fp32(network)):
         return api.MobiusModel.from_pretrained(
-            folder, device_map="cpu", extensions=False
+            root if extensions else folder,
+            device_map="cpu",
+            extensions=extensions or False,
         )
 
 

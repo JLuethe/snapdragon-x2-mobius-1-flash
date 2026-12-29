@@ -14,7 +14,7 @@ root = Path("local/bf16")
 
 def fetch(entry):
     name = entry["rfilename"]
-    if name.startswith(("extensions/", "jev/")) or not name.endswith(
+    if name.startswith("jev/") or not name.endswith(
         (".py", ".safetensors", ".json", ".jinja", "LICENSE", "NOTICE")
     ):
         return
@@ -62,7 +62,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Get upstream runtime for an existing X2 pack",
     )
+    parser.add_argument(
+        "--extensions-only",
+        action="store_true",
+        help="Fetch the six adapters and heads for the pinned model",
+    )
     args = parser.parse_args()
+    if args.code_only and args.extensions_only:
+        parser.error("Choose one download mode")
     data = json.loads(
         subprocess.check_output(
             [
@@ -74,6 +81,11 @@ if __name__ == "__main__":
     )
     if data["sha"] != rev:
         raise ValueError("Unexpected revision")
+    data["siblings"] = [
+        e
+        for e in data["siblings"]
+        if e["rfilename"].startswith("extensions/") == args.extensions_only
+    ]
     if args.code_only:
         data["siblings"] = [
             e
