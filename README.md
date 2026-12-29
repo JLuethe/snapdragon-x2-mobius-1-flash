@@ -1,24 +1,57 @@
 # MOBIUS-1 Flash on Snapdragon X2
 
-Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Adreno X2-90**. Give it a document and ask several questions in one call. This experimental ARM64 Linux port supports text decisions with yes/no, choice and score outputs.
+**A Swiss Army knife for decisions on Snapdragon X2.** Möbius can score a choice, pull a value from an invoice or locate an object in a video. This experimental ARM64 Linux port runs locally on an ASUS Zenbook A16 with Hexagon v81, Adreno X2-90 and the Oryon CPU.
 
 [Build and installation](SETUP.md) · [Graph experiments and profiling](GRAPHS.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
 
-[![New Year fireworks over a dragon and a diagram of Möbius on Snapdragon X2 showing Q4_K conversion, Hexagon language processing, Adreno vision and CPU orchestration](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
+[![New Year fireworks, a dragon, six extensions around a red pocketknife and a diagram of Möbius on Snapdragon X2 showing Q4_K conversion, Hexagon language processing, Adreno vision and CPU orchestration](assets/Mobius-Dragon.png)](assets/Mobius-Dragon.png)
 
 [Open the New Year poster](assets/Mobius-Dragon.png) · [Check the claims and replay the fireworks example](POSTER.md) · [Download the v81 pack on Hugging Face](https://huggingface.co/Jpluethe/MOBIUS-1-Flash-Snapdragon-X2-HTP)
 
+## One document, two decisions
+
+Give Möbius “Fireworks start at midnight.” Ask when the fireworks start and whether that’s before 10 pm on the preceding evening. In the [recorded run](results/poster/fast.jsonl), midnight received **97.4%** across three choices. The second question returned a **7.7%** probability of yes, so a 50% threshold gives no. Both answers came from one 196-token request with zero generated tokens.
+
+## Nine question types on one backbone
+
+[TypeSafe’s Jev](https://docs.typesafe.ai/llms.txt) and [Möbius](https://huggingface.co/vllm-sr/mobius-1-flash) both document Choice, Yes/No, Score and Box. Möbius also exposes Extract, Span, Verify, Relation and Track directly. Jev can handle some of these workflows by combining its primitives with application code. TypeSafe shows how to [verify claims](https://docs.typesafe.ai/cookbooks/verify_llm_outputs) and [select a value from candidates](https://docs.typesafe.ai/cookbooks/pre_parsed_value_extraction_cookbook). This comparison covers interfaces. Only Möbius was benchmarked here.
+
+The core handles Choice, Yes/No and Score. The six [extensions](EXTENSIONS.md) add task-specific adapters and output heads to the shared backbone.
+
+| Extension | What it returns | [Snapdragon test](results/hybrid/extensions.jsonl) |
+|---|---|---|
+| Extract | A value and its source location | Passed · exact invoice number |
+| Span | Labeled text with start and end positions | Passed · correct name and offsets |
+| Verify | Whether a source supports a claim | Passed · supported and contradicted examples |
+| Relation | A relationship between two entities, or none | Missed · chose administrative containment instead of capital |
+| Box | An object’s location in an image | Passed · 0.684 intersection over union |
+| Track | Object locations over time | Missed · correct direction, first-frame overlap below 0.5 |
+
+## How Qwen became a decision model
+
 [The MOBIUS Team](https://huggingface.co/vllm-sr/mobius-1-flash#citation) built MOBIUS-1 Flash on [Qwen3.5-9B](https://huggingface.co/vllm-sr/mobius-1-flash/blob/main/NOTICE). [Semantic Router Labs](https://huggingface.co/vllm-sr) publishes the checkpoint. The model card also describes serving it with [vLLM Semantic Router](https://vllm-sr.ai/).
 
-A decision head scores possible answers directly. Questions can share the document’s attention keys, values and recurrent memory while keeping their own tokens separate.
+The team trained Qwen’s weights further and replaced its next-token head. At the final input position of each core question, the [decision head](https://huggingface.co/vllm-sr/mobius-1-flash/blob/4b60ab29d4ad62381f4af3deffca7c731031cc88/mobius_request.py) scores the allowed answer codes and converts those scores to probabilities. Questions can share the document’s attention keys, values and recurrent memory while keeping their own tokens separate.
 
 Each four-layer group contains three Gated DeltaNet layers and one bidirectional attention layer. The groups covering layers 5–8, 9–12 and 13–16 each run twice using the same weights. Each pass blends its input and output equally. This gives 44 layer passes from 32 distinct layers. [See the model implementation](https://huggingface.co/vllm-sr/mobius-1-flash/blob/4b60ab29d4ad62381f4af3deffca7c731031cc88/mobius_network.py).
 
+## What ran on Snapdragon X2
+
+The [6.39 GB text pack](https://huggingface.co/Jpluethe/MOBIUS-1-Flash-Snapdragon-X2-HTP) stores 200 projection matrices in Q4_K using native v81 tiles. A C++ worker builds graphs with llama.cpp’s GGML. In hybrid mode, Hexagon handles language projections, adapter products, attention and recurrent updates. Adreno runs all 27 vision blocks through Vulkan when media is present. The CPU handles input preparation, some math, orchestration and answer scoring.
+
+| Test | Result on one Zenbook A16 |
+|---|---|
+| [Fireworks, two questions](POSTER.md) | 1.56 s first call, 851 ms warm median |
+| [Separate 171-token request](HYBRID.md#laptop-measurements) | 754 ms warm median on the fast path, 977 ms with extra NPU operations |
+| [Vision encoder only](results/hybrid/vision-repeat.txt) | 271 ms warm on Adreno, 19.55 s on the CPU reference for the same image |
+
+Text medians cover five warm calls and exclude process startup and initialization. All 23 expected core labels matched in [separate text checks](HYBRID.md#laptop-measurements). These small tests measure specific requests on one laptop.
+
 [Abdelkareem Elkhateb](https://github.com/abdelkareemkobo)’s [HexEngine DSP code](https://github.com/abdelkareemkobo/hexengine/blob/main/dsp/hex2_vm.c) inspired two [Snapdragon experiments](GRAPHS.md). The profiler measures individual operations, and the grouped projection graph reuses one input for queries, keys and values. This port implements those ideas with GGML.
 
-## New hybrid runtime
+## Run the hybrid runtime
 
-Run `./mobius extension.json --hybrid` after [preparing the extensions](EXTENSIONS.md) and rebuilding with `./build.sh`. The new worker runs low-rank adapters and question attention on Hexagon. It starts a second worker on Adreno for image and video encoding when needed. See [device placement, limits and measurements](HYBRID.md). Relation and Track still miss their synthetic checks.
+Run `./mobius extension.json --hybrid` after [preparing the extensions](EXTENSIONS.md) and rebuilding with `./build.sh`. The runtime starts a second worker on Adreno for image and video encoding when needed. See [device placement, limits and measurements](HYBRID.md).
 
 ## First decision
 
