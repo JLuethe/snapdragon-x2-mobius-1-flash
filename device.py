@@ -20,13 +20,15 @@ VK = Path(
 BLOCKS = {"q4k": (12, 256, 144), "q8": (8, 32, 34), "q4": (2, 32, 18)}
 
 
-def launch(backend, fd, extra=()):
+def launch(backend, fd, extra=(), tiled=False):
     env = {
         key: os.environ[key]
         for key in ("HOME", "PATH", "XDG_RUNTIME_DIR")
         if key in os.environ
     }
     env["LD_LIBRARY_PATH"] = str(Z / "build/bin")
+    if tiled:
+        env["MOBIUS_TILED"] = "1"
     if backend == "htp":
         plugin = Z / "local/npu/safe/standard/libggml-hexagon.so"
         name = "HTP0"
@@ -37,6 +39,7 @@ def launch(backend, fd, extra=()):
             GGML_HEXAGON_HOSTBUF="0",
             GGML_HEXAGON_OPLOWER="0",
             GGML_HEXAGON_MM_SELECT="2",
+            GGML_HEXAGON_FA_SELECT="2",
             GGML_HEXAGON_PROFILE="1" if os.getenv("MOBIUS_PROFILE") == "1" else "0",
             GGML_HEXAGON_VERBOSE="1" if os.getenv("MOBIUS_PROFILE") == "1" else "0",
             ZAYA_STRICT="1",
@@ -59,7 +62,7 @@ def launch(backend, fd, extra=()):
 
 
 class Device:
-    def __init__(self, backend, pack=None):
+    def __init__(self, backend, pack=None, tiled=False):
         self.sock, child = socket.socketpair()
         self.sock.settimeout(120)
         self.shared = None
@@ -72,7 +75,9 @@ class Device:
                     size = 512 * 12288 * 4
                     os.ftruncate(fd, size)
                     self.shared = mmap.mmap(fd, size)
-                    self.proc = launch(backend, child.fileno(), (pack.fileno(), fd))
+                    self.proc = launch(
+                        backend, child.fileno(), (pack.fileno(), fd), tiled
+                    )
                 finally:
                     os.close(fd)
         self.ids = {}

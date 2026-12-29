@@ -1,0 +1,23 @@
+{
+  "matrices": 200,
+  "projection_products": 275,
+  "operations": {
+    "MUL_MAT_NX": 33,
+    "CONCAT": 363,
+    "CONT": 396,
+    "SSM_CONV+SILU": 99,
+    "RMS_NORM+SCALE": 198,
+    "GATED_DELTA_NET": 99,
+    "RMS_NORM+MUL+SWIGLU": 99,
+    "MUL_MAT+ADD": 66,
+    "MUL_MAT_NX_SWIGLU": 44,
+    "MUL_MAT": 55,
+    "FLASH_ATTN_EXT": 11
+  },
+  "attention_and_matmul_kernels": {
+    "hmx-tiled": 165,
+    "hmx-chunked-scalar": 99,
+    "hmx-tiled+norm": 33,
+    "hmx-f16-seq": 11
+  }
+}

@@ -1,5 +1,6 @@
 """Assemble the mixed pack from two checked packs without requantizing."""
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -11,7 +12,20 @@ from device import BLOCKS
 from fetch import rev
 
 
-def compose(base):
+def precision(name, policy):
+    if ".mlp." in name:
+        return "q4k"
+    if policy == "mixed":
+        return "q8"
+    # Protect the input projections whose results feed both loop passes.
+    loop = 4 <= int(name.split(".")[1]) < 16
+    inputs = name.endswith(("in_proj_qkv", "in_proj_z", "q_proj", "k_proj", "v_proj"))
+    return "q8" if loop and inputs else "q4k"
+
+
+def compose(base, policy="mixed"):
+    if policy not in ("mixed", "turbo"):
+        raise ValueError(policy)
     indexes = {}
     for mode in ("q4k", "q8"):
         folder = base / mode
@@ -26,10 +40,10 @@ def compose(base):
         indexes[mode] = info["matrices"]
     if len(indexes["q8"]) != 200 or indexes["q8"].keys() != indexes["q4k"].keys():
         raise ValueError("Incompatible matrix lists")
-    if (base / "mixed").exists():
-        raise FileExistsError(base / "mixed")
+    if (base / policy).exists():
+        raise FileExistsError(base / policy)
     with TemporaryDirectory(dir=base) as tmp:
-        out = Path(tmp) / "mixed"
+        out = Path(tmp) / policy
         out.mkdir()
         for name in (
             "config.json",
@@ -44,7 +58,7 @@ def compose(base):
         matrices = {}
         with (out / "projections.bin").open("wb") as f:
             for name in indexes["q8"]:
-                mode = "q4k" if ".mlp." in name else "q8"
+                mode = precision(name, policy)
                 rows, cols, kind, offset, size = indexes[mode][name]
                 _, block, length = BLOCKS[mode]
                 if (
@@ -60,7 +74,7 @@ def compose(base):
                     raise ValueError("Truncated source")
                 matrices[name] = [rows, cols, mode, f.tell(), size]
                 f.write(data)
-        info.update(mode="mixed", matrices=matrices)
+        info.update(mode=policy, matrices=matrices)
         (out / "x2.json").write_text(json.dumps(info, indent=2) + "\n")
         files = sorted(out.iterdir())
         with (out / "SHA256SUMS").open("w") as sums:
@@ -72,8 +86,12 @@ def compose(base):
                         sep="  ",
                         file=sums,
                     )
-        out.rename(base / "mixed")
+        out.rename(base / policy)
 
 
 if __name__ == "__main__":
-    compose(Path("local"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "policy", choices=["mixed", "turbo"], nargs="?", default="mixed"
+    )
+    compose(Path("local"), parser.parse_args().policy)

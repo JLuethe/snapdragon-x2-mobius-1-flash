@@ -9,9 +9,11 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 On a [prepared machine](SETUP.md) with the Q4_K pack, run the example twice in one session. The launcher defaults to Hexagon with four host cores.
 
 ```bash
-./mobius example.json --repeat 2
+./mobius example.json --fast --repeat 3
 MOBIUS_BACKEND=vk ./mobius example.json
 ```
+
+**For repeated decisions, keep the worker open** with `./mobius --fast --stream` and send one JSON request per line. On battery, the same Q4_K example fell from 4.017 s to 0.877 s per warm pair with the Hexagon block graph. The layer graph with optional native v81 weights took 0.797 s per warm pair in a separate run. These are medians of ten calls each, excluding startup and initialization. See [measurements and pack conversion](ATTENTION.md).
 
 To compare the larger Q8 pack, use `MOBIUS_PACK=q8 ./mobius example.json` or call the Python runner directly.
 
@@ -23,15 +25,19 @@ Use `vk` for Adreno. The first request uploads weights. Later requests reuse the
 
 ## What runs on the accelerator
 
-The Python host uses the upstream model's tokenizer, recurrence, attention and decision readout. A separate GGML process holds 200 quantized matrices on the selected device. It performs the large attention and feed-forward projections in all 32 layers. Twelve layers run twice, so the short example executes **275 matrix products** on the device. The worker selects HTP0 or Vulkan0 directly and rejects unsupported operations.
+A GGML worker holds 200 quantized matrices on Hexagon or Adreno. Twelve of the 32 layers run twice, so the short example executes **275 matrix products** on the device. The worker selects HTP0 or Vulkan0 directly and rejects unsupported operations.
 
-This is hybrid inference. Embeddings, normalization, small gating projections, convolution, recurrent state, attention mixing and final probability calculation remain on the CPU. A standalone BF16 run is used only as a functional control. This project does not implement chat generation or the optional multimodal extensions.
+With `--fast`, Hexagon also runs document Flash Attention, convolution, recurrent updates, gated normalization and feed-forward operations. The [device trace](results/attention/trace.json) confirms 11 Flash Attention and 99 recurrent operations on the example. The host still handles embeddings, some normalization and gating, rotary positions, full-attention mixing for questions, loop interpolation and decision readout. The original projection path keeps attention and recurrence on the host. The BF16 control is for validation only. This port supports text decisions only.
 
 The [Hexagon profile](results/evidence.json) confirms positive HMX cycle counts for each of the 275 expected matrix products on the Q4_K example. A [separate restore](results/restored.jsonl) loaded the Q8 pack with the pinned Python code and no original BF16 shards. Both streamed requests reproduced the original Q8 answers and probabilities.
 
 ## Which pack to use
 
-**Start with Q4_K on Hexagon.** It has the smallest footprint and the shortest first call in this test. Q8 stayed closest to BF16 probabilities on the two-question control. The mixed build stores attention projections in Q8_0 and feed-forward projections in Q4_K. The other two use one format for all 200 accelerator matrices. Sizes include the host tensors and are decimal GB.
+**Start with Q4_K on Hexagon.** It has the smallest footprint and works with `--fast`. That option automatically uses the 6.39 GB v81 pack when installed. The [selective Q8 experiment](ATTENTION.md#selective-precision) is available separately.
+
+## Original projection benchmarks
+
+These measurements predate the new attention graphs. Q8 stayed closest to BF16 probabilities on the two-question control. The mixed build stores attention projections in Q8_0 and feed-forward projections in Q4_K. The other two use one format for all 200 accelerator matrices. Sizes include the host tensors and are decimal GB.
 
 | Device and pack | Disk | First pair with upload | Warm pair | Warm separate calls combined | Largest probability change vs BF16 |
 |---|---:|---:|---:|---:|---:|
@@ -63,7 +69,7 @@ Rebuild with `./build.sh` and try `./mobius example.json --device-mlp --mapped`.
 | First including weight upload, two samples per mode | 7.700 s | 5.998 s | 22.1% |
 | Resident, six samples per mode | 4.351 s | 4.052 s | 6.9% |
 
-The earlier tables used external power. Compare the two modes within this battery test. [Reproduction instructions](SETUP.md#mapped-worker-transport) include the run order and validation command.
+The original projection benchmarks used external power. Compare the two modes within this battery test. [Reproduction instructions](SETUP.md#mapped-worker-transport) include the run order and validation command.
 
 ## Reuse and attribution
 

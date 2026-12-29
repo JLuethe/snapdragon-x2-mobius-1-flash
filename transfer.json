@@ -1,0 +1,24 @@
+[
+  {
+    "state": "Train 81 will skip Forest Hill on Sunday only. Riders at Forest Hill should take bus 4 to Pine Street. Bikes are welcome on the train but are prohibited on the replacement bus.",
+    "questions": {
+      "monday": {"type":"noul","instructions":"Does the announcement say the train will skip Forest Hill on Monday?"},
+      "bike": {"type":"noul","instructions":"May a rider bring a bike on the replacement bus?"},
+      "transfer": {"type":"choice","instructions":"Where should riders take bus 4 to?","criteria":{"forest":"Forest Hill","pine":"Pine Street","unknown":"No destination given"}}
+    }
+  },
+  {
+    "state": "We might expand the pilot next winter if the board approves it. As of today no expansion has been authorized. The existing pilot in Leeds will continue through May.",
+    "questions": {
+      "approved":{"type":"noul","instructions":"Has an expansion been authorized?"},
+      "continue":{"type":"noul","instructions":"Will the current pilot still operate in May?"},
+      "location":{"type":"choice","instructions":"Where is the current pilot?","criteria":{"leeds":"Leeds","london":"London","neither":"Neither city"}}}
+  },
+  {
+    "state": "My first order was refunded. The replacement arrived undamaged. I only need a copy of last week's invoice for my records.",
+    "questions": {
+      "refund":{"type":"noul","instructions":"Is the customer asking for a new refund?"},
+      "invoice":{"type":"noul","instructions":"Does the customer currently want an invoice?"},
+      "team":{"type":"choice","instructions":"Which team should handle the current request?","criteria":{"payments":"Billing documents","returns":"Damaged goods","shipping":"Delivery tracking"}}}
+  }
+]

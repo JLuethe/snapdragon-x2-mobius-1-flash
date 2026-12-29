@@ -89,8 +89,10 @@ class DeviceMLP:
 def packed(folder, api, device, file, device_mlp):
     info = json.loads((folder / "x2.json").read_text())
     matrices = info["matrices"]
+    tiled = folder.name == "v81"
     if (
-        info["layout"] != "mobius-x2-v1"
+        info["layout"] != ("mobius-htp-v81-v1" if tiled else "mobius-x2-v1")
+        or info["mode"] != folder.name
         or info["revision"] != rev
         or len(matrices) != 200
     ):
@@ -106,6 +108,10 @@ def packed(folder, api, device, file, device_mlp):
         layer = network.get_submodule(name)
         rows, cols, fmt, offset, length = entry
         _, block, size = BLOCKS[fmt]
+        if tiled:
+            if fmt != "q4k":
+                raise ValueError("Unsupported HTP weight type")
+            block, size = 32, 20
         if (
             tuple(layer.weight.shape) != (rows, cols)
             or offset != end
@@ -134,7 +140,7 @@ def main():
     parser.add_argument(
         "input", type=argparse.FileType("r"), nargs="?", default=sys.stdin
     )
-    parser.add_argument("--pack", choices=LAYOUTS, default="q4k")
+    parser.add_argument("--pack", choices=(*LAYOUTS, "v81", "turbo"), default=None)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument(
         "--stream",
@@ -151,7 +157,34 @@ def main():
         action="store_true",
         help="Map device weights and share the activation buffer with the worker",
     )
+    parser.add_argument(
+        "--attention",
+        choices=["host", "flash", "delta", "fused", "block", "layer"],
+        default="host",
+        help="Hexagon document attention, optionally with recurrent delta layers",
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Hexagon layer graphs, preferring installed v81 tiles",
+    )
     args = parser.parse_args()
+    if args.fast:
+        if args.attention != "host":
+            parser.error("Use either --fast or --attention")
+        args.attention = "layer"
+    if args.pack is None:
+        args.pack = (
+            "v81" if args.fast and Path("local/v81/x2.json").is_file() else "q4k"
+        )
+    if args.attention == "layer":
+        args.device_mlp = True
+    accelerated = args.attention != "host"
+    if accelerated or args.pack == "v81":
+        if args.backend != "htp":
+            parser.error("device attention requires htp")
+        args.mapped = True
+
     if (args.device_mlp or args.mapped) and args.backend == "reference":
         parser.error("choose an accelerator for --mapped or --device-mlp")
     if args.repeat < 1:
@@ -179,9 +212,18 @@ def main():
             folder = Path("local") / args.pack
             file = stack.enter_context((folder / "projections.bin").open("rb"))
             device = stack.enter_context(
-                Device(args.backend, file if args.mapped else None)
+                Device(
+                    args.backend,
+                    file if args.mapped else None,
+                    tiled=args.pack == "v81",
+                )
             )
             model = packed(folder, api, device, file, args.device_mlp)
+            if accelerated:
+                from attention import Attention
+
+                ops = Attention(device)
+                ops.install(model.network, args.attention)
         print(
             f"Initialization {time.monotonic() - start:.3f}s, device weights upload on first use",
             file=sys.stderr,
@@ -189,6 +231,8 @@ def main():
         for i in range(args.repeat):
             for j, req in enumerate(requests):
                 before = device.calls if device else 0
+                if accelerated:
+                    ops.flash_calls = ops.delta_calls = 0
                 t = time.monotonic()
                 result = model.decide(req["state"], req["questions"])
                 seconds = time.monotonic() - t
@@ -202,6 +246,9 @@ def main():
                             "backend": args.backend,
                             "device_mlp": args.device_mlp,
                             "mapped": args.mapped,
+                            "attention": args.attention,
+                            "flash_calls": ops.flash_calls if accelerated else 0,
+                            "delta_calls": ops.delta_calls if accelerated else 0,
                             "pack": args.pack if device else "bf16",
                             "repeat": i,
                             "case": j,
