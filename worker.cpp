@@ -64,6 +64,27 @@ int main(int argc, char **argv) {
             break;
         if (n != sizeof hdr)
             return 4;
+        if (hdr[0] == -7 || hdr[0] == -8) {
+            const bool masked = hdr[0] == -8;
+            const int id = hdr[3];
+            if (id < 0 || id > (int)weights.size() - (masked ? 4 : 3) || !shared)
+                return 31;
+            const size_t needed = size_t(masked ? 160 : 40) << 20;
+            if (scratch_size < needed) {
+                if (scratch)
+                    ggml_backend_buffer_free(scratch);
+                scratch_size = needed;
+                scratch = ggml_backend_alloc_buffer(dev, scratch_size);
+            }
+            auto execute = masked ? masked_layer : qkv_graph;
+            if (!scratch || !execute(dev, scratch, shared, hdr[1], &weights[id]))
+                return 32;
+            calls += masked ? 4 : 3;
+            flash += masked;
+            if (send(fd, "!", 1, MSG_NOSIGNAL) != 1)
+                return 12;
+            continue;
+        }
         if (hdr[0] == -4 || hdr[0] == -5) {
             const bool full = hdr[0] == -5;
             const int count = hdr[2], id = hdr[3];
@@ -79,7 +100,7 @@ int main(int argc, char **argv) {
                 scratch_size = 320u << 20;
                 scratch = ggml_backend_alloc_buffer(dev, scratch_size);
             }
-            if (!scratch || !recurrent_block(dev, scratch, shared, hdr[1], lengths, &weights[id],full))
+            if (!scratch || !recurrent_block(dev, scratch, shared, hdr[1], lengths, &weights[id], full, hdr[4] == 1))
                 return 28;
             delta += count;
             calls += full ? 6 : 3;
@@ -101,14 +122,14 @@ int main(int argc, char **argv) {
                 return 12;
             continue;
         }
-        if (hdr[0] == -1 || hdr[0] == -2) {
+        if (hdr[0] == -1 || hdr[0] == -2 || hdr[0] == -6) {
             if (!scratch) {
                 scratch_size = size_t(40) << 20;
                 scratch = ggml_backend_alloc_buffer(dev, scratch_size);
             }
             if (!scratch || !attention_graph(dev, scratch, shared, hdr[0], hdr[1], hdr[2]))
                 return 23;
-            if (hdr[0] == -1)
+            if (hdr[0] != -2)
                 ++flash;
             else
                 ++delta;

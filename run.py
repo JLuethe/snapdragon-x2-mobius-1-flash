@@ -134,6 +134,16 @@ def packed(folder, api, device, file, device_mlp):
         )
 
 
+def final_count(questions):
+    # Sets expand into multiple questions. Extensions may need the same document again.
+    if all(
+        isinstance(q, dict) and q.get("type") in ("choice", "score", "noul")
+        for q in questions.values()
+    ):
+        return len(questions)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("backend", choices=["reference", "htp", "vk"])
@@ -168,7 +178,33 @@ def main():
         action="store_true",
         help="Hexagon layer graphs, preferring installed v81 tiles",
     )
+    parser.add_argument(
+        "--joint",
+        action="store_true",
+        help="Include isolated question branches in document Flash Attention",
+    )
+    parser.add_argument(
+        "--grouped",
+        action="store_true",
+        help="Submit full-attention QKV projections in one graph",
+    )
+    parser.add_argument(
+        "--merged",
+        action="store_true",
+        help="Group QKV and fuse masked attention through the MLP",
+    )
+    parser.add_argument(
+        "--final-only",
+        action="store_true",
+        help="Skip recurrent state export for single-batch core decisions",
+    )
     args = parser.parse_args()
+    if args.final_only and not args.fast and args.attention not in ("layer", "block"):
+        parser.error("--final-only requires --fast or block/layer attention")
+    if args.merged:
+        if not args.fast and args.attention != "layer":
+            parser.error("--merged requires --fast or --attention layer")
+        args.grouped = True
     if args.fast:
         if args.attention != "host":
             parser.error("Use either --fast or --attention")
@@ -180,6 +216,8 @@ def main():
     if args.attention == "layer":
         args.device_mlp = True
     accelerated = args.attention != "host"
+    if (args.joint or args.grouped) and not accelerated:
+        parser.error("--joint/--grouped require --fast or device attention")
     if accelerated or args.pack == "v81":
         if args.backend != "htp":
             parser.error("device attention requires htp")
@@ -223,7 +261,9 @@ def main():
                 from attention import Attention
 
                 ops = Attention(device)
-                ops.install(model.network, args.attention)
+                ops.install(
+                    model.network, args.attention, args.joint, args.grouped, args.merged
+                )
         print(
             f"Initialization {time.monotonic() - start:.3f}s, device weights upload on first use",
             file=sys.stderr,
@@ -233,6 +273,10 @@ def main():
                 before = device.calls if device else 0
                 if accelerated:
                     ops.flash_calls = ops.delta_calls = 0
+                    ops.joint_calls = ops.qkv_calls = ops.omitted = 0
+                    ops.final_count = (
+                        final_count(req["questions"]) if args.final_only else 0
+                    )
                 t = time.monotonic()
                 result = model.decide(req["state"], req["questions"])
                 seconds = time.monotonic() - t
@@ -247,6 +291,10 @@ def main():
                             "device_mlp": args.device_mlp,
                             "mapped": args.mapped,
                             "attention": args.attention,
+                            "omitted_notes": ops.omitted if accelerated else 0,
+                            "merged": args.merged,
+                            "qkv_calls": ops.qkv_calls if accelerated else 0,
+                            "joint_calls": ops.joint_calls if accelerated else 0,
                             "flash_calls": ops.flash_calls if accelerated else 0,
                             "delta_calls": ops.delta_calls if accelerated else 0,
                             "pack": args.pack if device else "bf16",

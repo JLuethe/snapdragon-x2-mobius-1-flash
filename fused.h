@@ -81,10 +81,66 @@ static bool fused_branch(ggml_backend_t dev, ggml_backend_buffer_t buf, float *s
     return true;
 }
 
+// Finish either attention type without exporting the projection or residual.
+static ggml_tensor *finish_layer(ggml_context *ctx, ggml_tensor *projection, ggml_tensor **w, int n,
+                                 std::vector<ggml_tensor *> &inputs) {
+    if (n > 320 || w[0]->ne[0] != 4096 || w[0]->ne[1] != 12288 ||
+        w[1]->ne[0] != 4096 || w[1]->ne[1] != 12288 || w[2]->ne[0] != 12288 || w[2]->ne[1] != 4096)
+        return nullptr;
+    auto residual = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, n);
+    auto scale = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4096);
+    inputs.push_back(residual);
+    inputs.push_back(scale);
+    auto sum = ggml_add(ctx, residual, projection);
+    auto norm = ggml_mul(ctx, ggml_rms_norm(ctx, sum, 1e-6f), scale);
+    auto gate = ggml_mul_mat(ctx, w[0], norm);
+    auto up = ggml_mul_mat(ctx, w[1], norm);
+    auto down = ggml_mul_mat(ctx, w[2], ggml_swiglu_split(ctx, gate, up));
+    return ggml_add(ctx, sum, down);
+}
+
+static bool masked_layer(ggml_backend_t dev, ggml_backend_buffer_t buf, float *slot, int n,
+                         ggml_tensor **weights) {
+    if (!slot || n < 1 || n > 320 || weights[0]->ne[0] != 4096 || weights[0]->ne[1] != 4096)
+        return false;
+    auto ctx = ggml_init({4u << 20, nullptr, true});
+    auto q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, n, 16);
+    auto k = ggml_new_tensor_3d(ctx, GGML_TYPE_F16, 256, n, 4);
+    auto v = ggml_dup_tensor(ctx, k);
+    auto mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n, n);
+    auto gate = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, n);
+    std::vector<ggml_tensor *> inputs{q, k, v, gate};
+    auto y = ggml_flash_attn_ext(ctx, q, k, v, mask, 1.0f / 16, 0, 0);
+    ggml_set_name(y, "mobius.masked");
+    auto mixed = ggml_mul(ctx, ggml_reshape_2d(ctx, y, 4096, n), gate);
+    auto result = finish_layer(ctx, ggml_mul_mat(ctx, weights[0], mixed), weights + 1, n, inputs);
+    if (!result)
+        return false;
+    auto graph = allocate_graph(ctx, dev, buf, result);
+    if (!graph)
+        return false;
+    inputs.push_back(mask);
+    size_t offset = 0;
+    for (auto t : inputs) {
+        if (offset + ggml_nbytes(t) > (24u << 20))
+            return false;
+        ggml_backend_tensor_set(t, (char *)slot + offset, 0, ggml_nbytes(t));
+        offset += ggml_nbytes(t);
+    }
+    if (ggml_backend_graph_compute(dev, graph) != GGML_STATUS_SUCCESS)
+        return false;
+    ggml_backend_tensor_get(result, slot, 0, ggml_nbytes(result));
+    for (int i = 0; i < n * 4096; ++i)
+        if (!std::isfinite(slot[i]))
+            return false;
+    ggml_free(ctx);
+    return true;
+}
+
 // Create all branches behind a single document in one graph. Only the
 // document's convolution tail and state are exported to later question runs.
 static bool recurrent_block(ggml_backend_t dev, ggml_backend_buffer_t buf, float *slot, int n,
-                            const std::vector<int> &lengths, ggml_tensor **weights,bool full) {
+                            const std::vector<int> &lengths, ggml_tensor **weights, bool full, bool omit_notes) {
     if (!slot || n < 3 || n > 512 || lengths[0] < 3)
         return false;
     for (int i = 0; i < 3; ++i)
@@ -127,20 +183,10 @@ static bool recurrent_block(ggml_backend_t dev, ggml_backend_buffer_t buf, float
         return false;
     auto result = ggml_mul_mat(ctx, weights[2], joined);
     std::vector<ggml_tensor*> inputs{x,w,g,beta,gain};
-    if(full){
-        if(n>320 || weights[3]->ne[0]!=4096 || weights[3]->ne[1]!=12288 ||
-           weights[4]->ne[0]!=4096 || weights[4]->ne[1]!=12288 ||
-           weights[5]->ne[0]!=12288 || weights[5]->ne[1]!=4096) return false;
-        auto residual=ggml_new_tensor_2d(ctx,GGML_TYPE_F32,4096,n);
-        auto scale=ggml_new_tensor_1d(ctx,GGML_TYPE_F32,4096);
-        inputs.push_back(residual);
-        inputs.push_back(scale);
-        auto sum=ggml_add(ctx,residual,result);
-        auto norm=ggml_mul(ctx,ggml_rms_norm(ctx,sum,1e-6f),scale);
-        auto gate=ggml_mul_mat(ctx,weights[3],norm);
-        auto up=ggml_mul_mat(ctx,weights[4],norm);
-        auto down=ggml_mul_mat(ctx,weights[5],ggml_swiglu_split(ctx,gate,up));
-        result=ggml_add(ctx,sum,down);
+    if (full) {
+        result = finish_layer(ctx, result, weights + 3, n, inputs);
+        if (!result)
+            return false;
     }
     auto graph = allocate_graph(ctx, dev, buf, result);
     if (!graph)
@@ -155,10 +201,14 @@ static bool recurrent_block(ggml_backend_t dev, ggml_backend_buffer_t buf, float
     if (ggml_backend_graph_compute(dev, graph) != GGML_STATUS_SUCCESS)
         return false;
     ggml_backend_tensor_get(result, slot, 0, ggml_nbytes(result));
-    ggml_backend_tensor_get(mixed, slot + n * 4096, (lengths[0] - 3) * mixed->nb[1], 3 * mixed->nb[1]);
-    ggml_backend_tensor_get(doc, slot + n * 4096 + 3 * 8192, lengths[0] * 4096 * sizeof(float),
-                            ggml_nbytes(initial));
-    for (int i = 0; i < n * 4096 + 3 * 8192 + 32 * 128 * 128; ++i)
+    int count = n * 4096;
+    if (!omit_notes) {
+        ggml_backend_tensor_get(mixed, slot + count, (lengths[0] - 3) * mixed->nb[1], 3 * mixed->nb[1]);
+        count += 3 * 8192;
+        ggml_backend_tensor_get(doc, slot + count, lengths[0] * 4096 * sizeof(float), ggml_nbytes(initial));
+        count += 32 * 128 * 128;
+    }
+    for (int i = 0; i < count; ++i)
         if (!std::isfinite(slot[i]))
             return false;
     ggml_free(ctx);

@@ -2,7 +2,7 @@
 
 Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Adreno X2-90**. Give it a document and ask several questions in one call. This experimental ARM64 Linux port supports text decisions with yes/no, choice and score outputs.
 
-[Build and installation](SETUP.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
+[Build and installation](SETUP.md) · [Graph experiments and profiling](GRAPHS.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
 
 ## First decision
 
@@ -14,6 +14,8 @@ MOBIUS_BACKEND=vk ./mobius example.json
 ```
 
 **For repeated decisions, keep the worker open** with `./mobius --fast --stream` and send one JSON request per line. On battery, the same Q4_K example fell from 4.017 s to 0.877 s per warm pair with the Hexagon block graph. The layer graph with optional native v81 weights took 0.797 s per warm pair in a separate run. These are medians of ten calls each, excluding startup and initialization. See [measurements and pack conversion](ATTENTION.md).
+
+Try `./mobius example.json --fast --final-only --repeat 6` to skip unused recurrent state transfers. On battery this brought the warm median from 794 ms to 752 ms in a separate [comparison with ten warm calls per mode](GRAPHS.md). Rebuild the worker after updating.
 
 To compare the larger Q8 pack, use `MOBIUS_PACK=q8 ./mobius example.json` or call the Python runner directly.
 

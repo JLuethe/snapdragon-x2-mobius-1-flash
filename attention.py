@@ -5,19 +5,31 @@ import struct
 import torch
 
 
+def joint_mask(text, lengths):
+    n = text + sum(lengths)
+    mask = torch.full((n, n), -torch.inf, dtype=torch.float16)
+    mask[:, :text] = 0
+    start = text
+    for size in lengths:
+        mask[start : start + size, start : start + size] = 0
+        start += size
+    return mask
+
+
 class Attention:
     def __init__(self, device):
         self.device = device
-        self.flash_calls = self.delta_calls = 0
+        self.final_count = self.omitted = 0
+        self.flash_calls = self.delta_calls = self.joint_calls = self.qkv_calls = 0
 
-    def invoke(self, op, n, keys, inputs, count):
+    def invoke(self, op, n, keys, inputs, count, first=0):
         offset = 0
         slot = self.device.shared
         for x, dtype in inputs:
             buf = torch.frombuffer(slot, dtype=dtype, count=x.numel(), offset=offset)
             buf.view(x.shape).copy_(x)
             offset += buf.numel() * buf.element_size()
-        self.device.sock.sendall(struct.pack("=5i", op, n, keys, 0, 0))
+        self.device.sock.sendall(struct.pack("=5i", op, n, keys, first, 0))
         self.device.exchange("attention", None, None)
         return torch.frombuffer(slot, dtype=torch.float32, count=count).clone()
 
@@ -77,7 +89,100 @@ class Attention:
         self.delta_calls += 1
         return raw[: n * 4096].view_as(v), raw[n * 4096 :].view_as(state)
 
-    def install(self, network, mode):
+    def first_id(self, parts):
+        ids = []
+        for p in parts:
+            if p.name not in self.device.ids:
+                self.device.send_matrix(p.name, p.spec, 0, p.weights)
+            ids.append(self.device.ids[p.name])
+        if ids != list(range(ids[0], ids[0] + len(parts))):
+            raise ValueError("Expected contiguous projection ids")
+        return ids[0]
+
+    def qkv(self, x, adapter, *projections):
+        from local.bf16.mobius_network import projected
+
+        n = len(x)
+        if adapter is not None or not 1 <= n <= 512 or len(projections) != 3:
+            return projected(x, adapter, *projections)
+        first = self.first_id([mod.product for mod in projections])
+        slot = torch.frombuffer(
+            self.device.shared, dtype=torch.float32, count=n * 10240
+        )
+        slot[: n * 4096].view_as(x).copy_(x)
+        self.device.sock.sendall(struct.pack("=5i", -7, n, 0, first, 0))
+        self.device.exchange("qkv", None, None)
+        self.device.calls += 3
+        self.qkv_calls += 1
+        return [
+            part.view(n, -1)
+            for part in slot.to(x.dtype, copy=True).split(
+                [n * 8192, n * 1024, n * 1024]
+            )
+        ]
+
+    def joint_forward(self, layer, projected, parent=None):
+        from local.bf16.mobius_network import rotate
+
+        separate = (parent if parent is not None else layer).forward
+
+        def forward(x, run, turn, note, adapter):
+            if (
+                note is not None
+                or not run.text
+                or not run.count
+                or len(x) > (320 if parent is not None else 512)
+                or adapter is not None
+            ):
+                return separate(x, run, turn, note, adapter)
+            if not hasattr(run, "joint_mask"):
+                run.joint_mask = joint_mask(run.text, run.real.sum(1).tolist())
+            n = len(x)
+            if parent is not None:
+                residual = x
+                x = parent.input_layernorm(x)
+            q, k, v = projected(x, adapter, layer.q_proj, layer.k_proj, layer.v_proj)
+            q, gate = q.view(n, 16, 512).chunk(2, -1)
+            q = rotate(layer.q_norm(q), turn).transpose(0, 1)
+            k = rotate(layer.k_norm(k.view(n, 4, 256)), turn).transpose(0, 1)
+            v = v.view(n, 4, 256).transpose(0, 1)
+            inputs = [(q, torch.float32), (k, torch.float16), (v, torch.float16)]
+            self.flash_calls += 1
+            self.joint_calls += 1
+            if parent is not None:
+                mlp = parent.mlp
+                first = self.first_id(
+                    [
+                        layer.o_proj.product,
+                        mlp.gate_proj.product,
+                        mlp.up_proj.product,
+                        mlp.down_proj.product,
+                    ]
+                )
+                inputs.extend(
+                    [
+                        (gate.sigmoid(), torch.float32),
+                        (residual, torch.float32),
+                        (1 + parent.post_attention_layernorm.weight, torch.float32),
+                        (run.joint_mask, torch.float16),
+                    ]
+                )
+                out = (
+                    self.invoke(-8, n, 0, inputs, n * 4096, first)
+                    .view_as(x)
+                    .to(x.dtype)
+                )
+                self.device.calls += 4
+            else:
+                inputs.append((run.joint_mask, torch.float16))
+                raw = self.invoke(-6, n, n, inputs, n * 4096)
+                mixed = raw.view(n, 16, 256).to(q.dtype) * gate.sigmoid()
+                out = layer.o_proj(mixed.flatten(1), adapter)
+            return out, (k[None, :, : run.text], v[None, :, : run.text])
+
+        return forward
+
+    def install(self, network, mode, joint=False, grouped=False, merged=False):
         # Bind only this instance of the pinned upstream forward method. Neither
         # the downloaded files nor torch's global attention function are changed.
         from types import FunctionType, MethodType
@@ -88,14 +193,19 @@ class Attention:
                 f = mod.forward.__func__
                 if "scaled_dot_product_attention" not in f.__code__.co_names:
                     raise RuntimeError("Unrecognized MOBIUS forward")
+                project = self.qkv if grouped else f.__globals__["projected"]
                 fn = FunctionType(
                     f.__code__,
-                    dict(f.__globals__, F=self),
+                    dict(f.__globals__, F=self, projected=project),
                     f.__name__,
                     f.__defaults__,
                     f.__closure__,
                 )
                 mod.forward = MethodType(fn, mod)
+                if merged:
+                    layer.forward = self.joint_forward(mod, project, layer)
+                elif joint:
+                    mod.forward = self.joint_forward(mod, project)
             elif mode in ("delta", "fused", "block", "layer"):
                 mod = layer.linear_attn
                 mod.forward = self.delta_forward(
@@ -133,14 +243,11 @@ class Attention:
                 [mlp.gate_proj.product, mlp.up_proj.product, mlp.down_proj.product]
             )
             tensors.extend([residual, 1 + parent.post_attention_layernorm.weight])
-        ids = []
-        for p in parts:
-            if p.name not in self.device.ids:
-                self.device.send_matrix(p.name, p.spec, 0, p.weights)
-            ids.append(self.device.ids[p.name])
-        if ids != list(range(ids[0], ids[0] + len(parts))):
-            raise ValueError("Expected contiguous projection ids")
+        first = self.first_id(parts)
         lengths = [run.text, *run.real.sum(1).tolist()]
+        # Only the text-only decision runner can guarantee no later question
+        # batch or extension needs these notes. The network default retains them.
+        omit = run.count > 0 and run.count == self.final_count
         slot = self.device.shared
         offset = 0
         for t in tensors:
@@ -154,14 +261,18 @@ class Attention:
                 -5 if parent is not None else -4,
                 len(x),
                 len(lengths),
-                ids[0],
-                0,
+                first,
+                int(omit),
                 *lengths,
             )
         )
         self.device.exchange("recurrent block", None, None)
         self.device.calls += len(parts)
         self.delta_calls += len(lengths)
+        if omit:
+            self.omitted += 1
+            output = torch.frombuffer(slot, dtype=torch.float32, count=len(x) * 4096)
+            return output.view_as(x).to(x.dtype, copy=True), None
         sizes = (len(x) * 4096, 3 * 8192, 32 * 128 * 128)
         out, tail, state = torch.frombuffer(
             slot, dtype=torch.float32, count=sum(sizes)
