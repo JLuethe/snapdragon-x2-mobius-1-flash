@@ -1,6 +1,7 @@
 """Smoke tests of the pinned extension heads on the v81 hybrid runtime."""
 
 import argparse
+import contextlib
 import json
 import tempfile
 import time
@@ -158,6 +159,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("kinds", nargs="*")
     parser.add_argument("--pack", choices=["q4k", "v81", "q8"], default="v81")
+    parser.add_argument("--gpu-vision", action="store_true")
+    parser.add_argument("--npu-layers", action="store_true")
     args = parser.parse_args()
     kinds = args.kinds or KINDS
     if set(kinds) - set(KINDS):
@@ -165,6 +168,7 @@ def main():
     folder = Path("local") / args.pack
     failed = False
     with (
+        contextlib.ExitStack() as stack,
         tempfile.TemporaryDirectory() as tmp,
         (folder / "projections.bin").open("rb") as file,
         Device("htp", file, tiled=args.pack == "v81") as dev,
@@ -174,10 +178,23 @@ def main():
         # Bypassing individual Linear.forward methods also bypasses their LoRA
         # factors. Keep those methods and fuse only the recurrence inside them.
         ops.install(model.network, "fused")
+        gpu = extra = None
+        if args.gpu_vision and set(kinds).intersection({"box", "track"}):
+            from vision import install_vision
+
+            gpu = install_vision(model.eyes, stack)
+        if args.npu_layers:
+            from layers import Layers
+
+            extra = Layers(ops)
+            extra.install(model.network)
         for kind in kinds:
             try:
                 for case, request in cases(Path(tmp), kind):
                     before = dev.calls
+                    if extra:
+                        extra.reset()
+                    gpu_before = gpu.calls if gpu else 0
                     ops.flash_calls = ops.delta_calls = 0
                     start = time.monotonic()
                     result = model.decide(**request)
@@ -194,6 +211,8 @@ def main():
                                 "products": dev.calls - before,
                                 "flash": ops.flash_calls,
                                 "delta": ops.delta_calls,
+                                "vision_graphs": gpu.calls - gpu_before if gpu else 0,
+                                "htp_layers": extra.counts if extra else {},
                                 "passed": ok,
                                 "result": result,
                             },

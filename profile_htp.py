@@ -16,8 +16,8 @@ def capture():
     os.environ["MOBIUS_PROFILE"] = "1"
     packed = run.packed
 
-    def instrument(*args):
-        model = packed(*args)
+    def instrument(*args, **kwargs):
+        model = packed(*args, **kwargs)
         decide = model.decide
 
         def timed(*a, **kw):

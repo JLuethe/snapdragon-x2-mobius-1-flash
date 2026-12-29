@@ -4,6 +4,10 @@ Run a local decision model on the ASUS Zenbook A16 using **Hexagon v81** or **Ad
 
 [Build and installation](SETUP.md) · [Graph experiments and profiling](GRAPHS.md) · [Example input](example.json) · [Hardware evidence](results/) · [Upstream model](https://huggingface.co/vllm-sr/mobius-1-flash)
 
+## New hybrid runtime
+
+Run `./mobius extension.json --hybrid` after [preparing the extensions](EXTENSIONS.md) and rebuilding with `./build.sh`. The new worker runs low-rank adapters and question attention on Hexagon. It starts a second worker on Adreno for image and video encoding when needed. See [device placement, limits and measurements](HYBRID.md). Relation and Track still miss their synthetic checks.
+
 ## First decision
 
 On a [prepared machine](SETUP.md) with the Q4_K pack, run the example twice in one session. The launcher defaults to Hexagon with four host cores.
@@ -29,7 +33,7 @@ Use `vk` for Adreno. The first request uploads weights. Later requests reuse the
 
 A GGML worker holds 200 quantized matrices on Hexagon or Adreno. Twelve of the 32 layers run twice, so the short example executes **275 matrix products** on the device. The worker selects HTP0 or Vulkan0 directly and rejects unsupported operations.
 
-With `--fast`, Hexagon also runs document Flash Attention, convolution, recurrent updates, gated normalization and feed-forward operations. The [device trace](results/attention/trace.json) confirms 11 Flash Attention and 99 recurrent operations on the example. The host still handles embeddings, some normalization and gating, rotary positions, full-attention mixing for questions, loop interpolation and decision readout. The original projection path keeps attention and recurrence on the host. The BF16 control is for validation only. The main launcher handles core text decisions. A [separate test harness](EXTENSIONS.md) loads the six optional extensions, including the image and video paths.
+With `--fast`, Hexagon also runs document Flash Attention, convolution, recurrent updates, gated normalization and feed-forward operations. The [device trace](results/attention/trace.json) confirms 11 Flash Attention and 99 recurrent operations on the example. The host still handles embeddings, some normalization and gating, rotary positions, full-attention mixing for questions, loop interpolation and decision readout. The original projection path keeps attention and recurrence on the host. The BF16 control is for validation only. Use `--hybrid` for the six optional extensions, including image and video inputs.
 
 The [Hexagon profile](results/evidence.json) confirms positive HMX cycle counts for each of the 275 expected matrix products on the Q4_K example. A [separate restore](results/restored.jsonl) loaded the Q8 pack with the pinned Python code and no original BF16 shards. Both streamed requests reproduced the original Q8 answers and probabilities.
 

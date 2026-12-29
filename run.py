@@ -202,7 +202,34 @@ def main():
         action="store_true",
         help="Skip recurrent state export for single-batch core decisions",
     )
+    parser.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="Run extensions on Hexagon with Adreno vision (trusted local input)",
+    )
+    parser.add_argument(
+        "--npu-layers",
+        action="store_true",
+        help="Offload remaining RMS norms, gates and question attention with --fast",
+    )
     args = parser.parse_args()
+    extensions = ()
+    if args.hybrid:
+        if (
+            args.fast
+            or args.device_mlp
+            or args.attention != "host"
+            or args.final_only
+            or args.merged
+            or args.grouped
+            or args.joint
+        ):
+            parser.error("--hybrid selects its own adapter-compatible graphs")
+        extensions = ("extract", "span", "relation", "verify", "box", "track")
+        args.attention = "fused"
+        args.npu_layers = True
+    elif args.npu_layers and (not args.fast or args.joint or args.merged):
+        parser.error("--npu-layers requires --fast without --joint or --merged")
     if args.final_only and not args.fast and args.attention not in ("layer", "block"):
         parser.error("--final-only requires --fast or block/layer attention")
     if args.merged:
@@ -215,7 +242,9 @@ def main():
         args.attention = "layer"
     if args.pack is None:
         args.pack = (
-            "v81" if args.fast and Path("local/v81/x2.json").is_file() else "q4k"
+            "v81"
+            if (args.fast or args.hybrid) and Path("local/v81/x2.json").is_file()
+            else "q4k"
         )
     if args.attention == "layer":
         args.device_mlp = True
@@ -245,7 +274,7 @@ def main():
             parser.error("empty workload")
     with contextlib.ExitStack() as stack:
         start = time.monotonic()
-        device = None
+        extra = gpu = device = None
         if args.backend == "reference":
             model = api.MobiusModel.from_pretrained(
                 root, device_map="cpu", extensions=False
@@ -260,7 +289,9 @@ def main():
                     tiled=args.pack == "v81",
                 )
             )
-            model = packed(folder, api, device, file, args.device_mlp)
+            model = packed(
+                folder, api, device, file, args.device_mlp, extensions=extensions
+            )
             if accelerated:
                 from attention import Attention
 
@@ -268,6 +299,15 @@ def main():
                 ops.install(
                     model.network, args.attention, args.joint, args.grouped, args.merged
                 )
+                if args.npu_layers:
+                    from layers import Layers
+
+                    extra = Layers(ops)
+                    extra.install(model.network)
+                if args.hybrid:
+                    from vision import LazyVision
+
+                    gpu = LazyVision(model.eyes, stack)
         print(
             f"Initialization {time.monotonic() - start:.3f}s, device weights upload on first use",
             file=sys.stderr,
@@ -281,8 +321,19 @@ def main():
                     ops.final_count = (
                         final_count(req["questions"]) if args.final_only else 0
                     )
+                if extra:
+                    extra.reset()
+                gpu_before = gpu.calls if gpu else 0
                 t = time.monotonic()
-                result = model.decide(req["state"], req["questions"])
+                if args.hybrid:
+                    result = model.decide(
+                        req["state"],
+                        req["questions"],
+                        assets=req.get("assets"),
+                        roles=req.get("roles"),
+                    )
+                else:
+                    result = model.decide(req["state"], req["questions"])
                 seconds = time.monotonic() - t
                 if any("error" in a for a in result["answers"].values()):
                     raise ValueError(result["answers"])
@@ -292,6 +343,8 @@ def main():
                     json.dumps(
                         {
                             "backend": args.backend,
+                            "htp_layers": extra.counts if extra else {},
+                            "vision_graphs": gpu.calls - gpu_before if gpu else 0,
                             "device_mlp": args.device_mlp,
                             "mapped": args.mapped,
                             "attention": args.attention,

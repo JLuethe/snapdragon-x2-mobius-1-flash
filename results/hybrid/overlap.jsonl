@@ -1,0 +1,6 @@
+{"concurrent": false, "seconds": 1.9644457519989373, "overlapping_worker_wait_ms": 0.0, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}
+{"concurrent": true, "seconds": 1.2084583189989644, "overlapping_worker_wait_ms": 453.185213, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}
+{"concurrent": true, "seconds": 1.3496494040009566, "overlapping_worker_wait_ms": 375.345433, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}
+{"concurrent": false, "seconds": 2.1909217440006614, "overlapping_worker_wait_ms": 0.0, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}
+{"concurrent": false, "seconds": 2.20413150999957, "overlapping_worker_wait_ms": 0.0, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}
+{"concurrent": true, "seconds": 1.4054651650003507, "overlapping_worker_wait_ms": 384.91423, "npu_exchanges": 452, "gpu_exchanges": 1, "exact_match": true}

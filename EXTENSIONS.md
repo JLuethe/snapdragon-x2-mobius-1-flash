@@ -8,11 +8,11 @@ uv pip install --no-deps opencv-python-headless==5.1.0.95
 HF_HUB_OFFLINE=1 taskset -c 0-3 .venv/bin/python validate_extensions.py
 ```
 
-For individual checks, append one or more of `extract span verify relation box track`. Use `--pack q4k` for the conventional Q4_K pack. The test outputs JSON Lines, returning a nonzero status on errors or failed expectations. The general `./mobius` launcher still runs core text decisions only.
+For individual checks, append one or more of `extract span verify relation box track`. Use `--pack q4k` for the conventional Q4_K pack. The test outputs JSON Lines, returning a nonzero status on errors or failed expectations. The [accelerated runtime](HYBRID.md) is available with `./mobius extension.json --hybrid`. To test it here add `--gpu-vision --npu-layers` to the validation command.
 
-## What runs where
+## Original test path without acceleration flags
 
-The pinned model attaches its low-rank adapters to individual projections. The test uses the fused recurrent branch and keeps the upstream projection calls so the adapters run. Fusing whole layers or the MLP would skip adapter updates. Hexagon runs the large base projections, document Flash Attention, convolution and recurrence. The CPU runs the adapter factors, extension readouts, question attention and original vision encoder. The media checks measure hybrid execution. They do not establish accelerator support for the vision encoder.
+The pinned model attaches its low-rank adapters to individual projections. The test uses the fused recurrent branch and keeps the upstream projection calls so the adapters run. The original core-only fused graphs skip adapter updates. The new extension graph includes each low-rank update. Hexagon runs the large base projections, document Flash Attention, convolution and recurrence. The CPU runs the adapter factors, extension readouts, question attention and original vision encoder. The media checks measure hybrid execution. They do not establish accelerator support for the vision encoder.
 
 ## What counts as a pass
 

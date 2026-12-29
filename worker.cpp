@@ -17,6 +17,7 @@
 #include "htp-common.h"
 #include "attention.h"
 #include "fused.h"
+#include "accelerator.h"
 
 int main(int argc, char **argv) {
     if ((argc != 4 && argc != 6) || !ggml_backend_load(argv[1]))
@@ -57,6 +58,8 @@ int main(int argc, char **argv) {
     std::vector<float> values;
     std::unique_ptr<char[]> staging;
     size_t staged_capacity = 0, weight_bytes = 0, allocations = 0;
+    Extra aux;
+    int extra_calls = 0;
     int hdr[5], calls = 0, flash = 0, delta = 0;
     for (;;) {
         auto n = recv(fd, hdr, sizeof hdr, MSG_WAITALL);
@@ -64,6 +67,53 @@ int main(int argc, char **argv) {
             break;
         if (n != sizeof hdr)
             return 4;
+        if (hdr[0] == -11) {
+            int d = hdr[2], rows = hdr[3];
+            if (!shared || strcmp(argv[3], "HTP0") || hdr[1] != int(aux.tensors.size()) || d < 1 ||
+                d > 12288 || rows < 2 || rows > 12288 || d * rows > 512 * 12288 || hdr[1] >= 4096)
+                return 45;
+            const char *data = (const char *)shared;
+            size_t bytes = 2 * d * rows;
+            aux.put(dev, d, rows, data, bytes);
+            if (send(fd, "!", 1, MSG_NOSIGNAL) != 1)
+                return 12;
+            continue;
+        }
+        if (hdr[0] == -12 || hdr[0] == -13 || hdr[0] == -14) {
+            if (strcmp(argv[3], "HTP0") || !shared)
+                return 46;
+            if (scratch_size < (240u << 20)) {
+                if (scratch)
+                    ggml_backend_buffer_free(scratch);
+                scratch_size = 240u << 20;
+                scratch = ggml_backend_alloc_buffer(dev, scratch_size);
+            }
+            if (!scratch)
+                return 47;
+            if (hdr[0] == -14) {
+                if (!adapter_mlp(dev, scratch, aux, weights, shared, hdr[1], hdr[2], hdr[3]))
+                    return 51;
+                calls += 3;
+            } else if (hdr[0] == -12) {
+                if (!adapted(dev, scratch, aux, weights, shared, hdr))
+                    return 48;
+                if (hdr[2] >= 0)
+                    ++calls;
+            } else if (!normalize(dev, scratch, shared, hdr[1], hdr[2]))
+                return 49;
+            ++extra_calls;
+            if (send(fd, "!", 1, MSG_NOSIGNAL) != 1)
+                return 12;
+            continue;
+        }
+        if (hdr[0] == -10) {
+            if (strcmp(argv[3], "Vulkan0") || !vision(dev, aux, shared, hdr[1], pack, pack_size))
+                return 44;
+            ++extra_calls;
+            if (send(fd, "!", 1, MSG_NOSIGNAL) != 1)
+                return 12;
+            continue;
+        }
         if (hdr[0] == -7 || hdr[0] == -8) {
             const bool masked = hdr[0] == -8;
             const int id = hdr[3];
@@ -286,6 +336,8 @@ int main(int argc, char **argv) {
         ggml_backend_buffer_free(scratch);
     for (auto b : buffers)
         ggml_backend_buffer_free(b);
+    aux.close();
+    if (extra_calls) fprintf(stderr,"%s extra_graphs=%d\n",argv[3], extra_calls);
     ggml_free(wc);
     ggml_backend_free(dev);
     // On this FastRPC build, its listener can race the driver's exit-time
@@ -293,7 +345,7 @@ int main(int argc, char **argv) {
     // child as a unit. Keep all earlier error statuses and Vulkan teardown.
     if (!strcmp(argv[3], "HTP0")) {
         fflush(stderr);
-        std::_Exit((calls || flash || delta) ? 0 : 13);
+        std::_Exit((calls || flash || delta || extra_calls) ? 0 : 13);
     }
-    return (calls || flash || delta) ? 0 : 13;
+    return (calls || flash || delta || extra_calls) ? 0 : 13;
 }

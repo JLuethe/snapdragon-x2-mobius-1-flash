@@ -6,7 +6,7 @@ backend=${MOBIUS_BACKEND:-htp}
 pack=()
 if [[ -n ${MOBIUS_PACK:-} ]]; then pack=(--pack "$MOBIUS_PACK"); fi
 if [[ ${1:-} == --help ]]; then
-    echo "Usage: mobius [request.json|-] [--fast] [--grouped] [--joint] [--merged] [--final-only] [--stream] [--repeat N] [--device-mlp] [--mapped] [--attention host|flash|delta|fused|block|layer]"
+    echo "Usage: mobius [request.json|-] [--fast [--npu-layers] | --hybrid] [--grouped] [--joint] [--merged] [--final-only] [--stream] [--repeat N] [--device-mlp] [--mapped] [--attention host|flash|delta|fused|block|layer]"
     echo "MOBIUS_BACKEND=htp|vk  MOBIUS_PACK=q4k|mixed|q8|v81|turbo  MOBIUS_CORES=0-3"
     exit
 fi

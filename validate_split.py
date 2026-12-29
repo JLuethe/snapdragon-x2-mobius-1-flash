@@ -12,8 +12,8 @@ import run
 def validate():
     original = run.packed
 
-    def split(*args):
-        model = original(*args)
+    def split(*args, **kwargs):
+        model = original(*args, **kwargs)
         model.look = 1
         return model
 

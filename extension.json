@@ -1,0 +1,6 @@
+{
+  "state": "Invoice number: ZX-4821. Payment is due Friday.",
+  "questions": {
+    "number": {"type": "extract", "instructions": "What is the invoice number?", "value": "text"}
+  }
+}

@@ -1,0 +1,6 @@
+{"name": "gate", "relative_l2": 0.0003397629188839346}
+{"name": "adapter", "relative_l2": 0.00045817127102054656}
+{"name": "norm-256", "relative_l2": 9.18725646670282e-08}
+{"name": "norm-4096", "relative_l2": 1.0077320666823653e-07}
+{"name": "question-27", "relative_l2": 0.0007165289716795087}
+{"name": "question-43", "relative_l2": 0.0007473937002941966}
